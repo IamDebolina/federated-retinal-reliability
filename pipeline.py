@@ -1,0 +1,145 @@
+"""Run the project one stage at a time:  python pipeline.py <stage>
+
+Finished stages are skipped, so running everything again continues where it stopped.
+"""
+
+import argparse
+import shutil
+import time
+
+from common.config import Config, load_config
+from common.io import load_json, save_json
+
+
+def prepare(config: Config) -> None:
+    """Phase 1: download, clean and divide the images."""
+    from preprocessing import dataset_split, download
+
+    summary = config.data_dir / "summary.json"
+    archive = config.path("prepared_images.tar")
+    if not summary.exists() and archive.exists():
+        print("Restoring the prepared images saved earlier")
+        dataset_split.unpack(config, archive)
+    if not summary.exists():
+        eyepacs = download.download_eyepacs(config)
+        aptos = download.download_aptos(config)
+        dataset_split.build_sites(eyepacs, aptos, config)
+    if not archive.exists():
+        print("Saving the prepared images")
+        dataset_split.pack(config, archive)
+    result = load_json(summary)
+    save_json(config.path("data_summary.json"), result)
+    for site, row in sorted(result["sites"].items()):
+        print(f"Site {site}: {row['images']} images, per grade {row['grades']}")
+
+
+def baseline(config: Config) -> None:
+    """Phase 2: the central EfficientNet-B0."""
+    from models.train import train_baseline
+
+    print(f"Best validation QWK: {train_baseline(config)['qwk']:.3f}")
+
+
+def fedavg(config: Config) -> None:
+    """Phase 3: federated training with FedAvg."""
+    from federated.server import train_federated
+
+    print(f"Best validation QWK: {train_federated(config, 'fedavg')['qwk']:.3f}")
+
+
+def fedprox(config: Config) -> None:
+    """Phase 3: federated training with FedProx."""
+    from federated.server import train_federated
+
+    print(f"Best validation QWK: {train_federated(config, 'fedprox')['qwk']:.3f}")
+
+
+def reliability(config: Config) -> None:
+    """Phases 4 and 5: calibration and abstention."""
+    from experiments.stages import run_reliability
+
+    result = run_reliability(config)
+    print(
+        f"Temperature {result['temperature']:.2f}, ECE {result['before']['ece']:.3f} to "
+        f"{result['after']['ece']:.3f}, threshold {result['threshold']['threshold']:.1%}"
+    )
+
+
+def monitor(config: Config) -> None:
+    """Phases 6 and 7: orchestrator, drift monitoring and recalibration proposal."""
+    from experiments.stages import run_monitoring
+
+    run_monitoring(config)
+
+
+def evaluate(config: Config) -> None:
+    """Final test on the internal test split and on held-out Site D."""
+    from experiments.stages import run_final_evaluation
+
+    result = run_final_evaluation(config)
+    for name, sets in result["models"].items():
+        print(f"{name}: test QWK {sets['internal_test']['qwk']:.3f}, "
+              f"Site D QWK {sets['site_D']['qwk']:.3f}")
+
+
+def report(config: Config) -> None:
+    """Paper figures and tables, report.html, MLflow log and the dashboard bundle."""
+    from experiments.experiment_tracking import log_to_mlflow
+    from experiments.report import save_samples, write_bundle, write_report
+
+    print(f"Report: {write_report(config)}")
+    print(f"Figures and tables for a paper: {config.path('paper')}")
+    log_to_mlflow(config)
+    save_samples(config)
+    print(f"Dashboard bundle: {write_bundle(config)}")
+
+
+STAGES = {
+    f.__name__: f
+    for f in (prepare, baseline, fedavg, fedprox, reliability, monitor, evaluate, report)
+}
+OUTPUT_FOLDERS = {
+    "baseline": ["baseline"], "fedavg": ["fedavg"], "fedprox": ["fedprox"],
+    "reliability": ["reliability"], "monitor": ["monitoring"], "evaluate": ["evaluation"],
+    "report": ["paper"],
+}
+
+
+def redo(config: Config, stage: str) -> None:
+    """Forget a stage and every later one, because later results depend on it."""
+    names = list(STAGES)
+    for name in names[names.index(stage):]:
+        config.path("done", name).unlink(missing_ok=True)
+        for folder in OUTPUT_FOLDERS.get(name, []):
+            shutil.rmtree(config.output_dir / folder, ignore_errors=True)
+
+
+def run_stage(config: Config, name: str) -> None:
+    marker = config.path("done", name)
+    # The images live on the Colab machine, so check them again on every run.
+    if marker.exists() and name != "prepare":
+        print(f"[{name}] already finished, skipping")
+        return
+    start = time.time()
+    print(f"[{name}] {STAGES[name].__doc__}", flush=True)
+    STAGES[name](config)
+    marker.write_text("done")
+    print(f"[{name}] finished in {(time.time() - start) / 60:.1f} minutes", flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("stage", choices=[*STAGES, "all"])
+    parser.add_argument("--profile", help="quick, full or smoke (default: FRR_PROFILE or quick)")
+    parser.add_argument("--redo", action="store_true", help="redo this stage and all later ones")
+    options = parser.parse_args()
+    config = load_config(options.profile)
+    names = list(STAGES) if options.stage == "all" else [options.stage]
+    if options.redo:
+        redo(config, names[0])
+    for name in names:
+        run_stage(config, name)
+
+
+if __name__ == "__main__":
+    main()

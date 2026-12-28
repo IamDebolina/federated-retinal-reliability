@@ -1,0 +1,13 @@
+# Unzip dashboard_bundle.zip into ./outputs first. Both ports are open to this computer only.
+services:
+  api:
+    build: .
+    volumes: ["./outputs:/app/outputs"]
+    ports: ["127.0.0.1:8000:8000"]
+  dashboard:
+    build: .
+    command: streamlit run dashboard/app.py --server.address 0.0.0.0 --server.headless true
+    environment:
+      FRR_API_URL: http://api:8000
+    ports: ["127.0.0.1:8501:8501"]
+    depends_on: [api]

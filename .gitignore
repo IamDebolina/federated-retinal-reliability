@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+/datasets/*
+!/datasets/.gitkeep
+/outputs/
+/raw/
+*.pt
+*.npy
+mlruns/
+mlflow.db
+kaggle.json
+.env

@@ -1,0 +1,15 @@
+# Tiny run on generated stand-in images. It checks that the code works; scores mean nothing.
+profile: smoke
+eyepacs_images: 900
+max_grade0_share: 0.5
+site_d_images: 120
+stored_size: 80
+image_size: 64
+batch_size: 32
+pretrained: false
+baseline_epochs: 2
+rounds: 2
+local_epochs: 1
+lr: 0.001
+min_accepted: 15
+min_batch_for_drift: 20

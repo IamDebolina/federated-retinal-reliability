@@ -1,0 +1,13 @@
+# About 10,000 EyePACS images. Meant to finish in one free Colab session.
+# Scores from this profile are preliminary.
+profile: quick
+eyepacs_images: 10000      # sampled by patient, so the final number is close to this
+max_grade0_share: 0.5      # healthy patients are capped at this share so rare grades are not lost
+site_d_images: 1500
+stored_size: 256
+image_size: 224
+batch_size: 64
+pretrained: true
+baseline_epochs: 8
+rounds: 10
+local_epochs: 1

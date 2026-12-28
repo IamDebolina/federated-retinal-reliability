@@ -1,0 +1,12 @@
+# All of EyePACS and all labelled APTOS images. Use this for the results you report.
+profile: full
+eyepacs_images: null
+max_grade0_share: null     # null keeps the natural class mix
+site_d_images: null
+stored_size: 256
+image_size: 224
+batch_size: 64
+pretrained: true
+baseline_epochs: 15
+rounds: 20
+local_epochs: 1

@@ -1,0 +1,14 @@
+# Dashboard and API only (Windows laptop or Docker). Python 3.11 or newer.
+torch>=2.6
+torchvision>=0.21
+numpy>=2.0
+pandas>=2.2
+scipy>=1.13
+opencv-python-headless>=4.10
+pyyaml>=6.0
+fastapi>=0.115
+uvicorn>=0.30
+python-multipart>=0.0.12
+streamlit>=1.50
+altair>=5.4
+requests>=2.32
