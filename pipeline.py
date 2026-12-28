@@ -65,6 +65,17 @@ def reliability(config: Config) -> None:
     )
 
 
+def agent(config: Config) -> None:
+    """The agentic loop: add the second model and choose the loop's limits."""
+    from experiments.stages import run_agent
+
+    result = run_agent(config)
+    for name in ("without_loop", "with_loop"):
+        row = result[name]
+        risk = "n/a" if row["selective_risk"] is None else f"{row['selective_risk']:.1%}"
+        print(f"{name.replace('_', ' ')}: {row['coverage']:.1%} handled by the AI, error {risk}")
+
+
 def monitor(config: Config) -> None:
     """Phases 6 and 7: orchestrator, drift monitoring and recalibration proposal."""
     from experiments.stages import run_monitoring
@@ -96,8 +107,10 @@ def report(config: Config) -> None:
 
 STAGES = {
     f.__name__: f
-    for f in (prepare, baseline, fedavg, fedprox, reliability, monitor, evaluate, report)
+    for f in (prepare, baseline, fedavg, fedprox, reliability, agent, monitor, evaluate, report)
 }
+# Raise a number when a stage changes, so that older saved results are made again.
+VERSIONS = {"monitor": 2, "evaluate": 2, "report": 2}
 OUTPUT_FOLDERS = {
     "baseline": ["baseline"], "fedavg": ["fedavg"], "fedprox": ["fedprox"],
     "reliability": ["reliability"], "monitor": ["monitoring"], "evaluate": ["evaluation"],
@@ -109,21 +122,31 @@ def redo(config: Config, stage: str) -> None:
     """Forget a stage and every later one, because later results depend on it."""
     names = list(STAGES)
     for name in names[names.index(stage):]:
-        config.path("done", name).unlink(missing_ok=True)
-        for folder in OUTPUT_FOLDERS.get(name, []):
-            shutil.rmtree(config.output_dir / folder, ignore_errors=True)
+        forget(config, name)
+
+
+def forget(config: Config, stage: str) -> None:
+    config.path("done", stage).unlink(missing_ok=True)
+    for folder in OUTPUT_FOLDERS.get(stage, []):
+        shutil.rmtree(config.output_dir / folder, ignore_errors=True)
 
 
 def run_stage(config: Config, name: str) -> None:
     marker = config.path("done", name)
     # The images live on the Colab machine, so check them again on every run.
-    if marker.exists() and name != "prepare":
+    version = str(VERSIONS.get(name, 1))
+    saved = marker.read_text().replace("done", "1") if marker.exists() else None
+    if saved is not None and saved != version:
+        print(f"[{name}] was made by an older version of the code")
+        forget(config, name)
+        saved = None
+    if saved and name != "prepare":
         print(f"[{name}] already finished, skipping")
         return
     start = time.time()
     print(f"[{name}] {STAGES[name].__doc__}", flush=True)
     STAGES[name](config)
-    marker.write_text("done")
+    marker.write_text(version)
     print(f"[{name}] finished in {(time.time() - start) / 60:.1f} minutes", flush=True)
 
 

@@ -53,12 +53,17 @@ def health(request: Request) -> dict:
     return {"status": "ok", "model": request.app.state.service.model_info["details"]}
 
 
-@app.post("/predict")
-def predict(request: Request, file: UploadFile = File(), site: str = Form("A")) -> dict:
+@app.post("/examine")
+def examine(request: Request, file: UploadFile = File(), site: str = Form("A")) -> dict:
     data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(413, "The image is larger than 20 MB")
-    return call(request, "predict", data, site)
+    return call(request, "examine", data, site)
+
+
+@app.get("/referrals")
+def referrals(request: Request) -> list[dict]:
+    return call(request, "referrals")
 
 
 @app.get("/training")

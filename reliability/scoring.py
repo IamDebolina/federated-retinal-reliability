@@ -14,9 +14,12 @@ MODEL_FEATURES = ["confidence", "entropy", "disagreement", "novelty"]
 
 
 def score_table(
-    outputs: Outputs, detector: NoveltyDetector, policy: Policy
+    outputs: Outputs, detector: NoveltyDetector | None, policy: Policy, novelty=None
 ) -> pd.DataFrame:
-    """One row per image: prediction, reliability signals and image measurements."""
+    """One row per image: prediction, reliability signals and image measurements.
+
+    Pass novelty when it was already computed; otherwise the detector works it out.
+    """
     probabilities = softmax(outputs.logits, policy.temperature)
     table = pd.DataFrame(
         {
@@ -24,7 +27,7 @@ def score_table(
             "confidence": probabilities.max(1),
             "entropy": entropy(probabilities),
             "disagreement": outputs.disagreement,
-            "novelty": detector.score(outputs.features),
+            "novelty": detector.score(outputs.features) if novelty is None else novelty,
         }
     )
     if outputs.table is not None:

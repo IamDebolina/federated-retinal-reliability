@@ -9,8 +9,21 @@ import numpy as np
 import pandas as pd
 
 from agents.audit_agent import AuditAgent
-from agents.reliability_agent import ReliabilityAgent
+from agents.case_agent import (
+    ALL_TOOLS,
+    ENHANCE,
+    SECOND_OPINION,
+    VIEWS,
+    default_settings,
+    examine_all,
+    fit_loop,
+    load_settings,
+    save_settings,
+    summarize,
+)
+from agents.reliability_agent import ReliabilityAgent, patient_halves
 from agents.site_qc_agent import SiteQCAgent, run_site_qc
+from agents.tools import Toolbox
 from common.config import HELD_OUT_SITE, SHIFTED_SITE, TRAIN_SITES, Config
 from common.io import load_json, save_json
 from experiments.ablation import run_ablation
@@ -30,7 +43,7 @@ from monitoring.metrics import (
 )
 from monitoring.simulate_shift import shift_site
 from preprocessing.site_data import load_site
-from reliability.calibration import softmax
+from reliability.calibration import fit_temperature, softmax
 from reliability.orchestrator import EventLog, ReliabilityOrchestrator
 from reliability.policy import PolicyStore, fit_policy
 from reliability.scoring import accepted_mask, score_table
@@ -118,6 +131,70 @@ def run_reliability(config: Config) -> dict:
     return result
 
 
+def _look_at_sites(toolbox: Toolbox, sources: list) -> tuple[list, list, np.ndarray]:
+    looks, enhanced = [], []
+    for data in sources:
+        before, after = toolbox.look_at_all(data)
+        looks, enhanced = looks + before, enhanced + after
+    return looks, enhanced, np.concatenate([data.labels for data in sources])
+
+
+def run_agent(config: Config) -> dict:
+    """Prepare the case agent: add a second model and choose the loop's limits.
+
+    Uses the calib and policy splits only, like the policy itself.
+    """
+    selected = load_json(config.path("selection.json"))["selected"]
+    peer_name = "fedprox" if selected == "fedavg" else "fedavg"
+    shutil.copyfile(config.path(peer_name, "best.pt"), config.path("peer_model.pt"))
+    store = make_orchestrator(config).store
+    policy = store.get(1)
+    toolbox = Toolbox.load(config, store)
+    calib = _run_split(config, toolbox.peer, "calib")
+    peer_temperature = fit_temperature(calib.logits, calib.labels)
+    normal = [load_site(config, site, "policy") for site in TRAIN_SITES]
+    changed = [shift_site(data, config.seed + 11) for data in normal]
+    looks, enhanced, labels = _look_at_sites(toolbox, normal)
+    stress = _look_at_sites(toolbox, changed)
+    settings = fit_loop(
+        looks, enhanced, labels, policy, peer_temperature, config.min_accepted, stress
+    )
+    save_settings(store, settings)
+    plain = default_settings(policy)
+    result = {
+        "peer": peer_name, "settings": asdict(settings),
+        "without_loop": summarize(examine_all(looks, enhanced, policy, plain), labels),
+        "with_loop": summarize(examine_all(looks, enhanced, policy, settings), labels),
+    }
+    save_json(config.path("reliability", "loop.json"), result)
+    return result
+
+
+def _prepare_candidate_loop(config: Config, store: PolicyStore, version: int, data) -> bool:
+    """Fit the loop for a recalibrated policy on half of the patients, check it on the rest."""
+    toolbox, policy = Toolbox.load(config, store), store.get(version)
+    before, after = toolbox.look_at_all(data)
+    half = patient_halves(data.table["patient_id"].to_numpy(), config.seed)
+
+    def part(number: int):
+        keep = np.flatnonzero(half == number)
+        return [before[i] for i in keep], [after[i] for i in keep], data.labels[keep]
+
+    settings = fit_loop(
+        *part(0), policy, load_settings(store, store.get(1)).peer_temperature,
+        min(config.min_accepted, max(10, (half == 0).sum() // 4)),
+    )
+    looks, enhanced, labels = part(1)
+    check = summarize(examine_all(looks, enhanced, policy, settings), labels)
+    risk = check["selective_risk"]
+    passed = settings.target_met and risk is not None and risk <= policy.target_risk
+    if not passed:
+        settings = default_settings(policy)  # keep the plain rule, which did pass
+    settings.evidence["check"] = check
+    save_settings(store, settings)
+    return bool(passed)
+
+
 def run_monitoring(config: Config) -> dict:
     """Phases 6 and 7: the closed loop on labelled stream data from Sites A, B and C."""
     model, _ = load_model(config.path("final_model.pt"))
@@ -160,6 +237,11 @@ def run_monitoring(config: Config) -> dict:
         agent = ReliabilityAgent(orchestrator, detector, config)
         result["investigation"] = agent.investigate(site, outputs)
         print(result["investigation"]["recommendation"]["text"])
+        version = result["investigation"]["recommendation"]["candidate_version"]
+        if version is not None:
+            result["candidate_loop_validated"] = _prepare_candidate_loop(
+                config, orchestrator.store, version, shifted
+            )
     save_json(config.path("monitoring", "summary.json"), result)
     return result
 
@@ -180,11 +262,37 @@ def _evaluate_policy(outputs: Outputs, detector: NoveltyDetector, policy) -> dic
     }
 
 
+def _evaluate_loop(config: Config, store: PolicyStore) -> dict:
+    """The same pictures with the loop, without it, and with one tool taken away."""
+    toolbox, policy = Toolbox.load(config, store), store.get(1)
+    settings, plain = load_settings(store, policy), default_settings(policy)
+    without = {
+        "no_enhance": tuple(t for t in ALL_TOOLS if t != ENHANCE),
+        "no_views": tuple(t for t in ALL_TOOLS if t != VIEWS),
+        "no_second_opinion": tuple(t for t in ALL_TOOLS if t != SECOND_OPINION),
+    }
+    sets = {
+        "internal_test": [load_site(config, site, "test") for site in TRAIN_SITES],
+        "site_D": [load_site(config, HELD_OUT_SITE, "held_out", allow_held_out=True)],
+    }
+    result = {}
+    for name, sources in sets.items():
+        looks, enhanced, labels = _look_at_sites(toolbox, sources)
+        result[name] = {
+            "no_loop": summarize(examine_all(looks, enhanced, policy, plain), labels),
+            "loop": summarize(examine_all(looks, enhanced, policy, settings), labels),
+        }
+        for label, tools in without.items():
+            cases = examine_all(looks, enhanced, policy, settings, tools=tools)
+            result[name][label] = summarize(cases, labels)
+    return result
+
+
 def run_final_evaluation(config: Config) -> dict:
-    """Phase 8: test once on the internal test split and on held-out Site D."""
+    """Test on the internal test split and on held-out Site D, with every setting fixed."""
     target = config.path("evaluation", "final.json")
     if target.exists():
-        print("The final evaluation was already done, and Site D is only tested once.")
+        print("The final evaluation was already done.")
         return load_json(target)
     orchestrator = make_orchestrator(config)
     policy = orchestrator.store.get(1)  # fixed before any Site D image was opened
@@ -225,6 +333,7 @@ def run_final_evaluation(config: Config) -> dict:
                 "mean_confidence": float(table["confidence"].mean()),
                 "acceptance_rate": float(np.mean(accepted_mask(table, policy))),
             })
+    result["loop"] = _evaluate_loop(config, orchestrator.store)
     result["ablation"] = run_ablation(config, detector)
     save_json(target, result)
     return result

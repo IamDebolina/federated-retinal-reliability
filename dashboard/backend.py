@@ -22,8 +22,11 @@ class ApiBackend:
             raise RuntimeError(message)
         return response.json()
 
-    def predict(self, data, site):
-        return self._call("POST", "/predict", files={"file": data}, data={"site": site})
+    def examine(self, data, site):
+        return self._call("POST", "/examine", files={"file": data}, data={"site": site})
+
+    def referrals(self):
+        return self._call("GET", "/referrals")
 
     def training(self):
         return self._call("GET", "/training")

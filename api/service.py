@@ -9,40 +9,40 @@ import numpy as np
 import pandas as pd
 
 from agents.audit_agent import AuditAgent
-from agents.site_qc_agent import SiteQCAgent
+from agents.case_agent import ALL_TOOLS, SECOND_OPINION, examine, load_settings
+from agents.tools import Look, Toolbox, enhance, heatmap
 from common.config import CLASS_NAMES, DISCLAIMER, HELD_OUT_SITE, TRAIN_SITES, Config
-from common.io import load_json
-from models.efficientnet import load_model
-from models.inference import run_images
+from common.io import load_json, load_torch
+from models.inference import Outputs
 from preprocessing.image_cleaning import decode, standardize
-from preprocessing.image_quality import measure
-from reliability.calibration import softmax
-from reliability.orchestrator import EventLog, ReliabilityOrchestrator
-from reliability.policy import PolicyStore
+from reliability.orchestrator import REFER, EventLog, ReliabilityOrchestrator, case_priority
+from reliability.policy import Policy, PolicyStore
 from reliability.scoring import score_table
-from reliability.uncertainty import NoveltyDetector
 
 SITES = [*TRAIN_SITES, HELD_OUT_SITE]
-RECENT_LIMIT = 1000
+RECENT_LIMIT = 200  # drift is judged on the newest pictures
+CHECK_EVERY = 25
 
 
 class GradingService:
     def __init__(self, config: Config):
         if not config.path("final_model.pt").exists():
             raise FileNotFoundError(
-                f"No trained model in {config.output_dir}. Run the notebook, or unzip "
-                "dashboard_bundle.zip into that folder."
+                f"No trained model in {config.output_dir}. Run the Colab notebook first, or "
+                "unzip dashboard_bundle.zip into that folder."
             )
         self.config = config
-        self.model, self.model_info = load_model(config.path("final_model.pt"))
-        self.detector = NoveltyDetector.load(config.path("reliability", "novelty.npz"))
+        self.model_info = load_torch(config.path("final_model.pt"))
+        del self.model_info["state"]
         self.orchestrator = ReliabilityOrchestrator(
             PolicyStore(config.path("reliability", "policies", "x").parent),
             EventLog(config.path("reliability", "events.jsonl")),
             config.path("reliability", "site_status.json"),
         )
+        self.toolbox = Toolbox.load(config, self.orchestrator.store)
         self.audit = AuditAgent(self.orchestrator, config)
         self.recent = {site: deque(maxlen=RECENT_LIMIT) for site in SITES}
+        self.unchecked = dict.fromkeys(SITES, 0)
 
     @staticmethod
     def check_site(site: str) -> str:
@@ -50,39 +50,86 @@ class GradingService:
             raise KeyError(f"Unknown site '{site}'. Use one of {', '.join(SITES)}")
         return site
 
-    def predict(self, data: bytes, site: str) -> dict:
-        """Grade one uploaded image and decide whether a clinician must look at it."""
+    def examine(self, data: bytes, site: str) -> dict:
+        """Run the whole agentic loop on one uploaded picture."""
         self.check_site(site)
+        store = self.orchestrator.store
+        policy, status = store.active(site), self.orchestrator.site_status(site)
+        settings = load_settings(store, policy)
         image = standardize(decode(data), self.model_info["stored_size"])
-        measurements = measure(image)
-        outputs = run_images(
-            self.model, image[None], self.model_info["image_size"], self.config.mc_samples
-        )
-        policy = self.orchestrator.store.active(site)
-        row = score_table(outputs, self.detector, policy).iloc[0].to_dict()
-        issues = SiteQCAgent(policy.quality_limits).issues(measurements)
-        self.recent[site].append({**row, **measurements, "quality_ok": not issues})
-        signals = {k: float(row[k]) for k in ("confidence", "entropy", "disagreement", "novelty")}
-        decision = self.orchestrator.decide_abstention(
-            {"site": site, "prediction": int(row["prediction"]), **signals,
-             "quality_issues": issues}
-        )
-        ok, preview = cv2.imencode(".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+        look, better = self.toolbox.look(image), {}
+
+        def enhanced_look() -> Look:
+            better["image"] = enhance(image, self.toolbox.typical)
+            return self.toolbox.look(better["image"])
+
+        tools = tuple(t for t in ALL_TOOLS if t != SECOND_OPINION or self.toolbox.peer)
+        case = examine(look, enhanced_look, policy, settings, status, tools)
+        signals = {"novelty": look.novelty, "disagreement": look.disagreement}
+        self.orchestrator.record_case(site, policy.version, case, signals)
+        audit_step = self._remember(site, look, policy)
+
+        final = better.get("image", image)
+        shown = heatmap(self.toolbox.model, final, self.toolbox.image_size, case.prediction)
         return {
-            "prediction": int(row["prediction"]),
-            "class_name": CLASS_NAMES[int(row["prediction"])],
-            "probabilities": softmax(outputs.logits, policy.temperature)[0].round(4).tolist(),
+            "prediction": case.prediction,
+            "class_name": CLASS_NAMES[case.prediction],
+            "probabilities": case.probabilities.round(4).tolist(),
+            "confidence": case.confidence,
             **signals,
-            "decision": decision.action,
-            "reasons": decision.reasons,
-            "policy_version": decision.policy_version,
-            "confidence_threshold": policy.confidence_threshold,
+            "decision": case.action,
+            "reasons": case.reasons,
+            "priority": case_priority(case),
+            "tools_used": case.tools_used,
+            "steps": [*case.trace(), audit_step],
+            "policy_version": policy.version,
             "site": site,
-            "site_status": decision.site_status,
-            "measurements": measurements,
-            "preview_jpeg": base64.b64encode(preview).decode() if ok else "",
+            "site_status": self.orchestrator.site_status(site),
+            "images": {
+                "original": _jpeg(image),
+                "enhanced": _jpeg(better["image"]) if better else "",
+                "heatmap": _jpeg(shown),
+            },
             "disclaimer": DISCLAIMER,
         }
+
+    def _remember(self, site: str, look: Look, policy: Policy) -> dict:
+        """The feedback part: the audit agent checks for drift after every few pictures.
+
+        Its verdict changes the site's status, and that changes how the next picture is handled.
+        """
+        outputs = Outputs(
+            look.logits[None], np.array([look.disagreement]), np.zeros((1, 1)),
+            pd.DataFrame([{**look.measurements, "image_id": "", "site": site}]),
+        )
+        row = score_table(outputs, None, policy, novelty=np.array([look.novelty]))
+        self.recent[site].append(row.iloc[0].to_dict())
+        self.unchecked[site] += 1
+        seen, needed = len(self.recent[site]), self.config.min_batch_for_drift
+        step = {"agent": "Audit agent", "title": "Record and watch for drift", "outcome": "ok"}
+        if seen < needed:
+            text = f"Recorded. Drift is checked once {needed} pictures have come in ({seen} so far)"
+        elif self.unchecked[site] < CHECK_EVERY and seen > needed:
+            text = f"Recorded. Next drift check in {CHECK_EVERY - self.unchecked[site]} pictures"
+        else:
+            self.unchecked[site] = 0
+            report = self.check_drift(site)
+            after = report["assessment"]["status"]
+            text = (
+                f"Drift check: {report['severity'].replace('_', ' ')}. "
+                f"Site {site} is now '{after}' for the next picture"
+            )
+            step["outcome"] = "ok" if after == "normal" else "problem"
+        return {**step, "detail": text}
+
+    def referrals(self, limit: int = 100) -> list[dict]:
+        """Pictures waiting for a clinician, possible severe disease first."""
+        waiting = [
+            e for e in self.orchestrator.log.read(1000)
+            if e["kind"] == "case" and e["action"] == REFER
+        ]
+        waiting.sort(key=lambda e: e["priority"] != "high")
+        return [{k: v for k, v in e.items() if k != "steps"} for e in waiting[:limit]]
 
     def check_drift(self, site: str) -> dict:
         """Run the audit agent on the images this service has recently seen from a site."""
@@ -116,6 +163,7 @@ class GradingService:
                 for name in ("baseline", "fedavg", "fedprox")
             },
             "selection": load_json(path("selection.json"), {"selected": None}),
+            "loop": load_json(path("reliability", "loop.json"), {"settings": None}),
             "data": load_json(path("data_summary.json"), {"sites": {}}),
             "final": load_json(path("evaluation", "final.json"), {"models": {}}),
             "profile": self.model_info["details"].get("profile", "unknown"),
@@ -130,6 +178,11 @@ class GradingService:
             "reports": reports,
             "statuses": self.site_statuses(),
         }
+
+
+def _jpeg(image: np.ndarray) -> str:
+    _, data = cv2.imencode(".jpg", cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+    return base64.b64encode(data).decode()
 
 
 def json_ready(value):

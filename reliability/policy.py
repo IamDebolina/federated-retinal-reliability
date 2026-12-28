@@ -132,6 +132,7 @@ class PolicyStore:
             if other != version:
                 self._path(other).unlink()
                 (self.folder / f"reference_v{other}.csv").unlink(missing_ok=True)
+                self.loop_path(other).unlink(missing_ok=True)
 
     def active(self, site: str | None = None) -> Policy:
         """The newest approved policy for a site, or the newest approved global one."""
@@ -142,9 +143,16 @@ class PolicyStore:
                 return max(matching, key=lambda p: p.version)
         raise LookupError("No approved policy yet. Run the 'reliability' stage first.")
 
+    def loop_path(self, version: int) -> Path:
+        """Settings of the case agent's loop for a policy (see agents/case_agent.py)."""
+        return self.folder / f"loop_v{int(version)}.json"
+
+    def reference_table(self, version: int) -> pd.DataFrame:
+        return pd.read_csv(self.folder / f"reference_v{int(version)}.csv")
+
     def reference(self, site: str) -> pd.DataFrame:
         """Drift reference rows for a site; an unknown site is compared with all sites."""
         policy = self.active(site)
-        table = pd.read_csv(self.folder / f"reference_v{policy.version}.csv")
+        table = self.reference_table(policy.version)
         own = table[table["site"] == site]
         return own if len(own) else table

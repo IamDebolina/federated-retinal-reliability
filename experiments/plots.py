@@ -11,7 +11,7 @@ from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 from common.config import CLASS_NAMES, Config  # noqa: E402
 from common.io import load_json  # noqa: E402
-from experiments.tables import ARMS, MODELS, TEST_SETS  # noqa: E402
+from experiments.tables import ARMS, LOOP_ARMS, MODELS, TEST_SETS  # noqa: E402
 
 LABELS = {"coverage": "Retina area"}  # elsewhere, coverage is the share of accepted images
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -185,14 +185,14 @@ def drift(config: Config, folder: Path) -> str:
 def orchestrator(config: Config, folder: Path) -> str:
     """The same stream handled with and without the orchestrator."""
     ablation = load_json(config.path("evaluation", "final.json"))["ablation"]
-    settings, colors = ablation["settings"], ["#257de0", "#f47230", "#00b894", "#f2a600"]
+    settings, colors = ablation["settings"], ["#257de0", "#f47230", "#00b894", "#f2a600", "#ee7fac"]
     figure, axes = _axes(10, 4.4, columns=2)
     panels = (
         ("wrong_per_100", 1, "Wrong AI answers per 100 images", "Wrong answers"),
         ("coverage", 100, "Images handled by the AI", "Coverage (%)"),
     )
     for axis, (key, factor, title, unit) in zip(axes, panels):
-        for (arm, label), color, marker in zip(ARMS.items(), colors, "osD^"):
+        for (arm, label), color, marker in zip(ARMS.items(), colors, "osD^v"):
             rows = [row for row in ablation["timeline"] if row["arm"] == arm]
             axis.plot(
                 [row["batch"] for row in rows], [factor * row[key] for row in rows],
@@ -209,15 +209,46 @@ def orchestrator(config: Config, folder: Path) -> str:
         axis.xaxis.get_major_locator().set_params(integer=True)
         _label(axis, title, f"Batch ({settings['batch_size']} images each)", unit)
     figure.legend(
-        *axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=4,
+        *axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=5,
         frameon=False, fontsize=9, labelcolor=INK,
     )
     return _save(figure, folder, "figure7_orchestrator")
+
+
+def agentic_loop(config: Config, folder: Path) -> str:
+    """Coverage and error with the loop, without it, and with one tool removed."""
+    results = load_json(config.path("evaluation", "final.json"))["loop"]
+    figure, axes = _axes(10, 4.2, columns=2)
+    positions = np.arange(len(LOOP_ARMS))
+    panels = (("coverage", "Images handled by the AI (%)"), ("selective_risk", "Error if used (%)"))
+    for axis, (key, title) in zip(axes, panels):
+        for offset, (name, label), color in zip(
+            (-0.19, 0.19), TEST_SETS.items(), ("#257de0", "#f47230")
+        ):
+            values = [100 * (results[name][arm][key] or 0) for arm in LOOP_ARMS]
+            axis.barh(positions + offset, values, 0.34, color=color, label=label)
+            for position, value in zip(positions + offset, values):
+                axis.annotate(
+                    f"{value:.1f}", (value, position), xytext=(4, 0), va="center",
+                    textcoords="offset points", fontsize=8, color=INK,
+                )
+        axis.set_yticks(positions, LOOP_ARMS.values())
+        axis.invert_yaxis()
+        axis.grid(axis="y", visible=False)
+        axis.margins(x=0.12)
+        _label(axis, title, "", "")
+    axes[1].tick_params(labelleft=False)
+    figure.legend(
+        *axes[0].get_legend_handles_labels(), loc="outside lower center", ncols=2,
+        frameon=False, fontsize=9, labelcolor=INK,
+    )
+    return _save(figure, folder, "figure8_agentic_loop")
 
 
 def make_all(config: Config, folder: Path) -> dict[str, str]:
     folder.mkdir(parents=True, exist_ok=True)
     figures = (
         convergence, grading, reliability_diagram, risk_coverage, confusion, drift, orchestrator,
+        agentic_loop,
     )
     return {make.__name__: make(config, folder) for make in figures}

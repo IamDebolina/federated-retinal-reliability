@@ -11,7 +11,8 @@ MODELS = {"baseline": "Central baseline", "fedavg": "FedAvg", "fedprox": "FedPro
 TEST_SETS = {"internal_test": "Sites A, B, C test", "site_D": "Site D (held out)"}
 ARMS = {
     "model_only": "Model only", "fixed_threshold": "Fixed threshold",
-    "all_checks": "All checks, no monitoring", "orchestrator": "Full orchestrator",
+    "all_checks": "All checks, no monitoring", "orchestrator": "Monitoring, no loop",
+    "agentic_loop": "Full agentic loop",
 }
 
 
@@ -106,6 +107,34 @@ def ablation_table(config: Config) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+LOOP_ARMS = {
+    "no_loop": "No loop (one look)", "loop": "Agentic loop",
+    "no_enhance": "Loop without enhancement", "no_views": "Loop without 8 angles",
+    "no_second_opinion": "Loop without second model",
+}
+
+
+def loop_table(config: Config) -> pd.DataFrame:
+    results = load_json(config.path("evaluation", "final.json"))["loop"]
+    rows = []
+    for key, label in TEST_SETS.items():
+        for arm, name in LOOP_ARMS.items():
+            m = results[key][arm]
+            again = m["accepted_after_re_examination"]
+            rows.append(
+                {
+                    "Tested on": label, "Way of working": name,
+                    "Handled by AI": percent(m["coverage"]),
+                    "Error if used": percent(m["selective_risk"]),
+                    "Referable cases missed": m["missed_referable"],
+                    "Re-examined": m["re_examined"],
+                    "Then accepted": again,
+                    "Of those, wrong": m["wrong_after_re_examination"],
+                }
+            )
+    return pd.DataFrame(rows)
+
+
 def drift_table(config: Config) -> pd.DataFrame:
     monitoring = load_json(config.path("monitoring", "summary.json"))
     site_d = load_json(config.path("evaluation", "final.json"))["site_D_drift"]
@@ -125,8 +154,9 @@ CAPTIONS = {
     "table2_grading": (grading_table, "Central and federated grading results"),
     "table3_calibration": (calibration_table, "Calibration before and after temperature scaling"),
     "table4_abstention": (abstention_table, "Effect of abstention"),
-    "table5_orchestrator": (ablation_table, "Effect of the reliability orchestrator"),
+    "table5_orchestrator": (ablation_table, "Handling a simulated camera change"),
     "table6_drift": (drift_table, "Drift monitoring"),
+    "table7_agentic_loop": (loop_table, "Effect of the agentic loop and of each tool"),
 }
 
 

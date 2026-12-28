@@ -6,12 +6,14 @@ import zipfile
 from pathlib import Path
 
 import cv2
+import numpy as np
 import pandas as pd
 
 from common.config import DISCLAIMER, TRAIN_SITES, Config
 from common.io import load_json
 from experiments.plots import make_all
 from experiments.tables import save_tables
+from monitoring.simulate_shift import camera_change
 
 STYLE = """
 body{font:16px/1.55 system-ui,sans-serif;color:#191919;max-width:960px;
@@ -92,15 +94,21 @@ def write_report(config: Config) -> Path:
         f"cases.{refuse}</p>",
         _table(tables["table4_abstention"]),
         figure("risk_coverage", "Risk-coverage curves"),
-        "<h2>5. With and without the orchestrator agent</h2>",
-        f"<p>The same images from Site {settings['site']} are handled in four ways. A simulated "
+        "<h2>5. The agentic loop compared with one look</h2>",
+        "<p>When a picture is unclear, the agent can enhance it, look from 8 angles and ask a "
+        "second model, then decides again. Its limits were chosen on the policy split, never on "
+        "these test images. Referred cases count as not handled by the AI.</p>",
+        _table(tables["table7_agentic_loop"]),
+        figure("agentic_loop", "Coverage and error with and without the loop"),
+        "<h2>6. A camera change, handled in five ways</h2>",
+        f"<p>The same images from Site {settings['site']} are handled in five ways. A simulated "
         f"camera change starts at batch {settings['change_at_batch']}. {policy_note} Fewer wrong "
         "AI answers can simply mean that more cases were referred, so always report both graphs "
         f"together. Values are averages of {settings['repeats']} streams drawn from the same "
         f"{settings['images_available']} test images; the spread does not include retraining.</p>",
         _table(tables["table5_orchestrator"]),
-        figure("orchestrator", "Wrong AI answers and coverage per batch, four ways of working"),
-        "<h2>6. Drift monitoring</h2>",
+        figure("orchestrator", "Wrong AI answers and coverage per batch, five ways of working"),
+        "<h2>7. Drift monitoring</h2>",
         _table(tables["table6_drift"]),
         f"<p>{html.escape(outcome)}</p>",
         "<p class='muted'>A measurement counts as moved when its PSI is above 0.25 and a "
@@ -123,20 +131,23 @@ def write_report(config: Config) -> Path:
 
 
 def save_samples(config: Config, per_site: int = 4) -> None:
-    """Copy a few internal test images so the dashboard can be tried straight away."""
+    """Copy a few internal test images, plus versions with the simulated camera change."""
     folder = config.path("sample_images", "x").parent
     for site in TRAIN_SITES:
         table = pd.read_csv(config.data_dir / f"site_{site}" / "manifest.csv")
         chosen = table[table["split"] == "test"].drop_duplicates("grade").head(per_site)
         for row in chosen.itertuples():
             image = cv2.imread(str(config.data_dir / f"site_{site}" / row.path))
-            cv2.imwrite(str(folder / f"site_{site}_true_grade_{row.grade}.jpg"), image)
+            name = f"site_{site}_true_grade_{row.grade}"
+            cv2.imwrite(str(folder / f"{name}.jpg"), image)
+            changed = camera_change(image[:, :, ::-1], np.random.default_rng(row.grade))
+            cv2.imwrite(str(folder / f"{name}_changed_camera.jpg"), changed[:, :, ::-1])
 
 
 def write_bundle(config: Config) -> Path:
     """Zip what the dashboard needs. Training checkpoints and datasets are left out."""
     target = config.path("dashboard_bundle.zip")
-    keep = ("final_model.pt", "report.html", "selection.json", "data_summary.json")
+    keep = ("final_model.pt", "peer_model.pt", "report.html", "selection.json", "data_summary.json")
     folders = ("reliability", "monitoring", "evaluation", "paper", "sample_images")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED) as bundle:
         for path in sorted(config.output_dir.rglob("*")):

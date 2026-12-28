@@ -28,6 +28,13 @@ class Decision:
     site_status: str
 
 
+def case_priority(case) -> str:
+    """Referred cases where any opinion suggested severe disease should be seen first."""
+    if case.action == ACCEPT:
+        return "none"
+    return "high" if case.worst_grade >= 3 else "routine"
+
+
 class EventLog:
     """An append-only record of every decision, one JSON object per line."""
 
@@ -134,6 +141,15 @@ class ReliabilityOrchestrator:
                 policy_version=policy.version, **details,
             )
         return decision
+
+    def record_case(self, site: str, policy_version: int, case, signals: dict) -> None:
+        """Log one picture that the case agent examined, with every step it took."""
+        self.log.write(
+            "case", site=site, action=case.action, prediction=case.prediction,
+            confidence=case.confidence, reasons=case.reasons, tools=case.tools_used,
+            policy_version=policy_version, signals=signals, steps=case.trace(),
+            priority=case_priority(case),
+        )
 
     def recommend_recalibration(self, drift_status: dict) -> dict:
         """Turn an investigation result into a recommendation. A person still decides.

@@ -13,6 +13,14 @@ from reliability.scoring import accepted_mask, score_table
 from reliability.uncertainty import NoveltyDetector
 
 
+def patient_halves(patients: np.ndarray, seed: int) -> np.ndarray:
+    """Split by patient so both eyes of one patient stay in the same half."""
+    names = np.unique(patients)
+    order = np.random.default_rng(seed).permutation(len(names))
+    part = dict(zip(names, order % 2))
+    return np.array([part[p] for p in patients])
+
+
 class ReliabilityAgent:
     def __init__(
         self, orchestrator: ReliabilityOrchestrator, detector: NoveltyDetector, config: Config
@@ -32,7 +40,7 @@ class ReliabilityAgent:
 
     def investigate(self, site: str, stream: Outputs) -> dict:
         """Measure the site, fit a candidate on some patients and validate it on others."""
-        half = self._patient_halves(stream)
+        half = patient_halves(stream.table["patient_id"].to_numpy(), self.config.seed)
         fit, check = stream.subset(half == 0), stream.subset(half == 1)
         current = self.orchestrator.store.active(site)
         before = self.measure(check, current)
@@ -78,11 +86,3 @@ class ReliabilityAgent:
             and after["selective_risk"] <= candidate.target_risk
         )
         return candidate, after, bool(passed)
-
-    def _patient_halves(self, outputs: Outputs) -> np.ndarray:
-        """Split by patient so both eyes of one patient stay in the same half."""
-        patients = outputs.table["patient_id"].to_numpy()
-        names = np.unique(patients)
-        order = np.random.default_rng(self.config.seed).permutation(len(names))
-        part = dict(zip(names, order % 2))
-        return np.array([part[p] for p in patients])
