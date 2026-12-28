@@ -1,6 +1,8 @@
 """Build the four site folders: A, B and C from EyePACS, D from APTOS (held out)."""
 
 import hashlib
+import json
+import shutil
 import tarfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -10,24 +12,32 @@ import numpy as np
 import pandas as pd
 
 from common.config import HELD_OUT_SITE, NUM_CLASSES, TRAIN_SITES, Config
-from common.io import save_json
+from common.io import load_json, save_json
 from preprocessing.image_cleaning import ImageRejected, standardize_file
 from preprocessing.image_quality import measure
 
 IMAGE_SUFFIXES = {".jpeg", ".jpg", ".png"}
 
 
-def find_labels(folder: Path, columns: set[str]) -> pd.DataFrame:
-    """Find the CSV that has these columns, whatever folder the archive put it in."""
+def find_labels(folder: Path, image: str, grade: str) -> pd.DataFrame:
+    """Find the CSV with real grades, whatever folder the archive put it in.
+
+    APTOS also ships sample_submission.csv. It has the same columns, but it lists the unlabelled
+    test images with a placeholder grade of 0. A real label file has more than one grade.
+    """
     matches = []
     for path in sorted(folder.rglob("*.csv")):
-        if columns <= set(pd.read_csv(path, nrows=1).columns):
-            matches.append(path)
+        if "submission" in path.name.lower():
+            continue
+        if {image, grade} <= set(pd.read_csv(path, nrows=1).columns):
+            table = pd.read_csv(path)
+            if table[grade].nunique() > 1:
+                matches.append((path, table))
     if not matches:
-        raise FileNotFoundError(f"No CSV with columns {sorted(columns)} under {folder}")
+        raise FileNotFoundError(f"No label file with columns {image} and {grade} under {folder}")
     # The EyePACS archive also has a label file for a cropped copy; use the complete one.
-    matches.sort(key=lambda path: ("cropped" in path.name.lower(), str(path)))
-    return pd.read_csv(matches[0])
+    matches.sort(key=lambda match: ("cropped" in match[0].name.lower(), str(match[0])))
+    return matches[0][1]
 
 
 def index_images(folder: Path) -> dict[str, Path]:
@@ -41,7 +51,7 @@ def index_images(folder: Path) -> dict[str, Path]:
 
 
 def read_eyepacs(folder: Path) -> pd.DataFrame:
-    labels = find_labels(folder, {"image", "level"})
+    labels = find_labels(folder, "image", "level")
     table = pd.DataFrame({"image_id": labels["image"].astype(str), "grade": labels["level"]})
     # EyePACS names are <patient>_left and <patient>_right.
     table["patient_id"] = table["image_id"].str.rsplit("_", n=1).str[0]
@@ -49,7 +59,7 @@ def read_eyepacs(folder: Path) -> pd.DataFrame:
 
 
 def read_aptos(folder: Path) -> pd.DataFrame:
-    labels = find_labels(folder, {"id_code", "diagnosis"})
+    labels = find_labels(folder, "id_code", "diagnosis")
     table = pd.DataFrame({"image_id": labels["id_code"].astype(str), "grade": labels["diagnosis"]})
     table["patient_id"] = table["image_id"]  # APTOS does not publish patient ids
     return _attach_paths(table, folder)
@@ -160,27 +170,63 @@ def write_images(table: pd.DataFrame, config: Config) -> tuple[pd.DataFrame, dic
 
 def build_sites(eyepacs: Path, aptos: Path, config: Config) -> dict:
     """Create datasets/site_A ... site_D and return a summary."""
-    training = assign_sites_and_splits(sample_patients(read_eyepacs(eyepacs), config), config)
-    held_out = read_aptos(aptos)
-    if config.site_d_images and config.site_d_images < len(held_out):
-        held_out = held_out.sample(config.site_d_images, random_state=config.seed)
-    held_out = held_out.assign(site=HELD_OUT_SITE, split="held_out")
-
     summary = {"cleaning": {}, "sites": {}}
-    for name, table in (("eyepacs", training), ("aptos", held_out)):
-        print(f"Preparing {len(table)} {name} images")
-        table, summary["cleaning"][name] = write_images(table, config)
-        for site, rows in table.groupby("site"):
-            rows.to_csv(config.data_dir / f"site_{site}" / "manifest.csv", index=False)
-            counts = rows["grade"].value_counts()
-            summary["sites"][site] = {
-                "images": len(rows),
-                "patients": int(rows["patient_id"].nunique()),
-                "grades": [int(counts.get(g, 0)) for g in range(NUM_CLASSES)],
-                "splits": {k: int(v) for k, v in rows["split"].value_counts().items()},
-            }
+    training = assign_sites_and_splits(sample_patients(read_eyepacs(eyepacs), config), config)
+    _build("eyepacs", training, config, summary)
+    _build("aptos", _held_out_table(aptos, config), config, summary)
+    check_grades(summary)
     save_json(config.data_dir / "summary.json", summary)
     return summary
+
+
+def rebuild_held_out(aptos: Path, config: Config) -> dict:
+    """Make Site D again and leave Sites A, B and C exactly as they are."""
+    summary = load_json(config.data_dir / "summary.json")
+    table = _held_out_table(aptos, config)
+    shutil.rmtree(config.data_dir / f"site_{HELD_OUT_SITE}", ignore_errors=True)
+    _build("aptos", table, config, summary)
+    check_grades(summary)
+    save_json(config.data_dir / "summary.json", summary)
+    return summary
+
+
+def _held_out_table(aptos: Path, config: Config) -> pd.DataFrame:
+    table = read_aptos(aptos)
+    if config.site_d_images and config.site_d_images < len(table):
+        table = table.sample(config.site_d_images, random_state=config.seed)
+    return table.assign(site=HELD_OUT_SITE, split="held_out")
+
+
+def _build(name: str, table: pd.DataFrame, config: Config, summary: dict) -> None:
+    print(f"Preparing {len(table)} {name} images")
+    table, summary["cleaning"][name] = write_images(table, config)
+    for site, rows in table.groupby("site"):
+        rows.to_csv(config.data_dir / f"site_{site}" / "manifest.csv", index=False)
+        counts = rows["grade"].value_counts()
+        summary["sites"][site] = {
+            "images": len(rows),
+            "patients": int(rows["patient_id"].nunique()),
+            "grades": [int(counts.get(g, 0)) for g in range(NUM_CLASSES)],
+            "splits": {k: int(v) for k, v in rows["split"].value_counts().items()},
+        }
+
+
+def sites_with_one_grade(summary: dict) -> list[str]:
+    return [s for s, row in summary["sites"].items() if sum(n > 0 for n in row["grades"]) < 2]
+
+
+def check_grades(summary: dict) -> None:
+    """A site where every image has the same grade means the labels were read wrongly."""
+    for site in sites_with_one_grade(summary):
+        raise ValueError(
+            f"Site {site} has only one grade: {summary['sites'][site]['grades']}. "
+            "Its labels are wrong, so nothing trained or tested on it would mean anything."
+        )
+
+
+def packed_summary(archive: Path) -> dict:
+    with tarfile.open(archive) as tar:
+        return json.load(tar.extractfile("summary.json"))
 
 
 def pack(config: Config, archive: Path) -> None:

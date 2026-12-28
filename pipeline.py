@@ -7,7 +7,7 @@ import argparse
 import shutil
 import time
 
-from common.config import Config, load_config
+from common.config import HELD_OUT_SITE, Config, load_config
 from common.io import load_json, save_json
 
 
@@ -24,7 +24,14 @@ def prepare(config: Config) -> None:
         eyepacs = download.download_eyepacs(config)
         aptos = download.download_aptos(config)
         dataset_split.build_sites(eyepacs, aptos, config)
-    if not archive.exists():
+    if HELD_OUT_SITE in dataset_split.sites_with_one_grade(load_json(summary)):
+        # The first version of this code read placeholder labels for Site D.
+        print("Site D was prepared with the wrong labels. Making only Site D again")
+        for stage in ("evaluate", "report"):
+            forget(config, stage)
+        dataset_split.rebuild_held_out(download.download_aptos(config), config)
+    dataset_split.check_grades(load_json(summary))
+    if not archive.exists() or dataset_split.packed_summary(archive) != load_json(summary):
         print("Saving the prepared images")
         dataset_split.pack(config, archive)
     result = load_json(summary)
@@ -132,6 +139,8 @@ def forget(config: Config, stage: str) -> None:
 
 
 def run_stage(config: Config, name: str) -> None:
+    if name in ("monitor", "evaluate") and not config.path("done", "agent").exists():
+        run_stage(config, "agent")  # older notebooks have no cell for this stage
     marker = config.path("done", name)
     # The images live on the Colab machine, so check them again on every run.
     version = str(VERSIONS.get(name, 1))

@@ -58,6 +58,15 @@ def make(folder: Path, patients: int, held_out: int, size: int, seed: int = 0) -
         cv2.imwrite(str(aptos / f"{name}.png"), draw(grade, rng, size, (40, 110, 170)))
         rows.append({"id_code": name, "diagnosis": grade})
     pd.DataFrame(rows).to_csv(folder / "aptos" / "train.csv", index=False)
+    # Like the real download: unlabelled test images with a placeholder grade of 0.
+    unlabelled = folder / "aptos" / "test_images"
+    unlabelled.mkdir(exist_ok=True)
+    rows = []
+    for number in range(10):
+        name = f"unlabelled{number:03d}"
+        cv2.imwrite(str(unlabelled / f"{name}.png"), draw(number % 5, rng, size))
+        rows.append({"id_code": name, "diagnosis": 0})
+    pd.DataFrame(rows).to_csv(folder / "aptos" / "sample_submission.csv", index=False)
     for dataset in ("eyepacs", "aptos"):
         (folder / dataset / ".complete").touch()
 
