@@ -4,7 +4,7 @@ A research system that grades diabetic retinopathy across simulated hospitals, k
 
 > Every output is a **research prediction, not a diagnosis**.
 
-[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iamdebolina/federated-retinal-reliability/blob/claude/project-thread-ymucpe/notebooks/run_all.ipynb)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/iamdebolina/federated-retinal-reliability/blob/HEAD/notebooks/run_all.ipynb)
 
 ## Run it (Google Colab)
 

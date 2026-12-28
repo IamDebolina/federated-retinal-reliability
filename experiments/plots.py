@@ -13,7 +13,7 @@ from common.config import CLASS_NAMES, Config  # noqa: E402
 from common.io import load_json  # noqa: E402
 from experiments.tables import ARMS, MODELS, TEST_SETS  # noqa: E402
 
-LABELS = {"coverage": "Retina area"}  # "coverage" also means the share of accepted images
+LABELS = {"coverage": "Retina area"}  # elsewhere, coverage is the share of accepted images
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
 COLORS = {"fedavg": "#257de0", "fedprox": "#f47230", "baseline": "#00b894"}
 BLUES = LinearSegmentedColormap.from_list("blues", ["#ffffff", "#84b9f3", "#257de0", "#0e3d7e"])

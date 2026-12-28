@@ -1,5 +1,6 @@
 """Fetch the two Kaggle datasets with the token in the KAGGLE_API_TOKEN variable."""
 
+import os
 import shutil
 from pathlib import Path
 
@@ -9,6 +10,9 @@ from common.config import Config
 EYEPACS_DATASET = "tanlikesmath/diabetic-retinopathy-resized"
 APTOS_COMPETITION = "aptos2019-blindness-detection"
 MIN_FREE_GB = 25
+
+# Inside Colab, kagglehub otherwise ignores output_dir and mounts the files somewhere else.
+os.environ["DISABLE_COLAB_CACHE"] = "1"
 
 
 def _fetch(name: str, page: str, target: Path, download) -> Path:
@@ -20,7 +24,7 @@ def _fetch(name: str, page: str, target: Path, download) -> Path:
     free = shutil.disk_usage(target).free / 1e9
     if free < MIN_FREE_GB:
         raise SystemExit(f"{name} needs about {MIN_FREE_GB} GB of disk; only {free:.0f} GB is free")
-    print(f"{name}: downloading (this can take several minutes)")
+    print(f"{name}: downloading 8 to 10 GB (this can take several minutes)")
     try:
         download(str(target))
     except Exception as error:
