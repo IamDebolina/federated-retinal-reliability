@@ -172,7 +172,8 @@ def drift(config: Config, folder: Path) -> str:
         axis.barh(
             np.arange(len(rows)) + offset, [r["psi"] for r in rows], 0.34, color=color, label=label
         )
-    axis.set_yticks(range(len(rows)), [LABELS.get(r["feature"], r["feature"].capitalize()) for r in rows])
+    names = [LABELS.get(row["feature"], row["feature"].capitalize()) for row in rows]
+    axis.set_yticks(range(len(rows)), names)
     axis.invert_yaxis()
     axis.grid(axis="y", visible=False)
     axis.axvline(0.25, color=MUTED, linewidth=1.5, linestyle=(0, (4, 3)))
