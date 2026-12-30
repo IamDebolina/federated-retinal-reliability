@@ -43,7 +43,7 @@ flowchart TD
 
 **The system cannot examine pictures until this has finished once**, because the model has to be trained first. The last cells then show the agents working on sample pictures and let you upload your own.
 
-Start with `PROFILE = "quick"` (about 10,000 images, preliminary scores). When that works, change it to `"full"` for the results you report.
+`PROFILE = "full"` uses every image and gives the results to report. It can take several Colab sessions. Change it to `"quick"` for a shorter run on about 10,000 images with preliminary scores.
 
 ## Where the results are
 
@@ -66,7 +66,10 @@ In Google Drive, under `federated_retinal_reliability/quick` or `/full`:
 | Does abstaining help? | No abstention, confidence only, all checks | `figure4`, `table4` |
 | Does the agentic loop help? | One look, full loop, and the loop with each tool removed | `figure8`, `table7` |
 | Do the agents handle a change? | Model only, fixed threshold, all checks, monitoring, full agentic loop, on the same images before and after a simulated camera change | `figure7`, `table5` |
+| What if a different error is allowed? | Confidence only, all checks and the agentic loop at limits of 10, 15 (main), 20, 25 and 30% | `figure9`, `table8`, `table9` |
 | Is drift noticed? | Unchanged images, simulated camera change, Site D | `figure6`, `table6` |
+
+The 15% limit is the main result. The other limits were added after a first quick run in which 15% could not be met, so say that when you report them, and report all of them. Every threshold is chosen on validation images only.
 
 Report wrong answers and coverage together: an agent that refers more cases makes fewer mistakes partly because it answers less.
 

@@ -1,9 +1,11 @@
 """The tools the case agent can use on a picture, and what each one returns."""
 
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 import cv2
 import numpy as np
+import pandas as pd
 import torch
 from torch import nn
 
@@ -92,6 +94,20 @@ class Look:
         return self._peer() if callable(self._peer) else self._peer
 
 
+_remembered: dict | None = None
+
+
+@contextmanager
+def remember_looks():
+    """Keep what look_at_all finds, for experiments that reuse one model on the same pictures."""
+    global _remembered
+    _remembered = {}
+    try:
+        yield
+    finally:
+        _remembered = None
+
+
 class Toolbox:
     """The main model, a second federated model for second opinions, and the detector."""
 
@@ -127,11 +143,19 @@ class Toolbox:
 
     def look_at_all(self, data: SiteData) -> tuple[list[Look], list[Look]]:
         """Every check on every picture, before and after enhancement, for the experiments."""
+        key = None
+        if _remembered is not None:
+            # The table holds the image names and measurements, so changed copies differ.
+            key = pd.util.hash_pandas_object(data.table, index=False).to_numpy().tobytes()
+            if key in _remembered:
+                return _remembered[key]
         before, after = [], []
         for start in range(0, len(data), 64):
             images = data.batch(np.arange(start, min(start + 64, len(data))))
             before += self._look_at_batch(images)
             after += self._look_at_batch(np.stack([enhance(i, self.typical) for i in images]))
+        if key is not None:
+            _remembered[key] = before, after
         return before, after
 
     def _look_at_batch(self, images: np.ndarray) -> list[Look]:

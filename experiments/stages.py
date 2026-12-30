@@ -131,7 +131,7 @@ def run_reliability(config: Config) -> dict:
     return result
 
 
-def _look_at_sites(toolbox: Toolbox, sources: list) -> tuple[list, list, np.ndarray]:
+def look_at_sites(toolbox: Toolbox, sources: list) -> tuple[list, list, np.ndarray]:
     looks, enhanced = [], []
     for data in sources:
         before, after = toolbox.look_at_all(data)
@@ -154,8 +154,8 @@ def run_agent(config: Config) -> dict:
     peer_temperature = fit_temperature(calib.logits, calib.labels)
     normal = [load_site(config, site, "policy") for site in TRAIN_SITES]
     changed = [shift_site(data, config.seed + 11) for data in normal]
-    looks, enhanced, labels = _look_at_sites(toolbox, normal)
-    stress = _look_at_sites(toolbox, changed)
+    looks, enhanced, labels = look_at_sites(toolbox, normal)
+    stress = look_at_sites(toolbox, changed)
     settings = fit_loop(
         looks, enhanced, labels, policy, peer_temperature, config.min_accepted, stress
     )
@@ -262,6 +262,13 @@ def _evaluate_policy(outputs: Outputs, detector: NoveltyDetector, policy) -> dic
     }
 
 
+def final_sets(config: Config) -> dict:
+    return {
+        "internal_test": [load_site(config, site, "test") for site in TRAIN_SITES],
+        "site_D": [load_site(config, HELD_OUT_SITE, "held_out", allow_held_out=True)],
+    }
+
+
 def _evaluate_loop(config: Config, store: PolicyStore) -> dict:
     """The same pictures with the loop, without it, and with one tool taken away."""
     toolbox, policy = Toolbox.load(config, store), store.get(1)
@@ -271,13 +278,9 @@ def _evaluate_loop(config: Config, store: PolicyStore) -> dict:
         "no_views": tuple(t for t in ALL_TOOLS if t != VIEWS),
         "no_second_opinion": tuple(t for t in ALL_TOOLS if t != SECOND_OPINION),
     }
-    sets = {
-        "internal_test": [load_site(config, site, "test") for site in TRAIN_SITES],
-        "site_D": [load_site(config, HELD_OUT_SITE, "held_out", allow_held_out=True)],
-    }
     result = {}
-    for name, sources in sets.items():
-        looks, enhanced, labels = _look_at_sites(toolbox, sources)
+    for name, sources in final_sets(config).items():
+        looks, enhanced, labels = look_at_sites(toolbox, sources)
         result[name] = {
             "no_loop": summarize(examine_all(looks, enhanced, policy, plain), labels),
             "loop": summarize(examine_all(looks, enhanced, policy, settings), labels),

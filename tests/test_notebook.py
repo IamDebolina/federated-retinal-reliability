@@ -31,8 +31,10 @@ def test_run_all_twice(tmp_path, monkeypatch):
     run_all()
     for name in ("report.html", "dashboard_bundle.zip", "mlflow.db", "final_model.pt",
                  "paper/figure7_orchestrator.pdf", "paper/table5_orchestrator.tex",
-                 "paper/figure8_agentic_loop.pdf", "peer_model.pt", "examined.html"):
+                 "paper/figure8_agentic_loop.pdf", "paper/figure9_error_limits.pdf",
+                 "paper/table9_limits_camera_change.csv", "evaluation/limits.json",
+                 "peer_model.pt", "examined.html"):
         assert (out / name).stat().st_size > 0
     history = json.loads((out / "fedprox" / "history.json").read_text())
     assert [row["round"] for row in history] == [1, 2]
-    assert run_all().count("already finished, skipping") == 8
+    assert run_all().count("already finished, skipping") == 9

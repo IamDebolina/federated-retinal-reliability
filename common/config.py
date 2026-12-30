@@ -63,7 +63,8 @@ class Config:
 
     # Reliability
     mc_samples: int = 20
-    target_risk: float = 0.15
+    target_risk: float = 0.15  # the main limit
+    other_limits: tuple = (0.10, 0.20, 0.25, 0.30)  # also reported, see experiments/limits.py
     min_accepted: int = 50
     limit_quantile: float = 0.99
     min_batch_for_drift: int = 50

@@ -11,7 +11,15 @@ from matplotlib.colors import LinearSegmentedColormap  # noqa: E402
 
 from common.config import CLASS_NAMES, Config  # noqa: E402
 from common.io import load_json  # noqa: E402
-from experiments.tables import ARMS, LOOP_ARMS, MODELS, TEST_SETS  # noqa: E402
+from experiments.tables import (  # noqa: E402
+    ARMS,
+    LIMIT_ARMS,
+    LOOP_ARMS,
+    MODELS,
+    TEST_SETS,
+    limit_name,
+    limit_result,
+)
 
 LABELS = {"coverage": "Retina area"}  # elsewhere, coverage is the share of accepted images
 INK, MUTED, GRID = "#191919", "#666666", "#e4e4e4"
@@ -227,10 +235,11 @@ def agentic_loop(config: Config, folder: Path) -> str:
         ):
             values = [100 * (results[name][arm][key] or 0) for arm in LOOP_ARMS]
             axis.barh(positions + offset, values, 0.34, color=color, label=label)
-            for position, value in zip(positions + offset, values):
+            for position, value, arm in zip(positions + offset, values, LOOP_ARMS):
+                empty = results[name][arm][key] is None
                 axis.annotate(
-                    f"{value:.1f}", (value, position), xytext=(4, 0), va="center",
-                    textcoords="offset points", fontsize=8, color=INK,
+                    "none accepted" if empty else f"{value:.1f}", (value, position),
+                    xytext=(4, 0), va="center", textcoords="offset points", fontsize=8, color=INK,
                 )
         axis.set_yticks(positions, LOOP_ARMS.values())
         axis.invert_yaxis()
@@ -245,10 +254,50 @@ def agentic_loop(config: Config, folder: Path) -> str:
     return _save(figure, folder, "figure8_agentic_loop")
 
 
+def error_limits(config: Config, folder: Path) -> str:
+    """Coverage and error of three ways of working at every error limit."""
+    rows = load_json(config.path("evaluation", "limits.json"))["limits"]
+    figure, axes = plt.subplots(
+        2, 2, figsize=(10, 6.6), layout="constrained", sharex=True, sharey="row"
+    )
+    x = np.arange(len(rows))
+    for column, (test_set, name) in enumerate(TEST_SETS.items()):
+        for line, key, unit in (
+            (0, "coverage", "Handled by the AI (%)"), (1, "selective_risk", "Error if used (%)"),
+        ):
+            axis = axes[line, column]
+            axis.spines[["top", "right"]].set_visible(False)
+            axis.spines[["left", "bottom"]].set_color(GRID)
+            axis.tick_params(colors=MUTED, labelsize=9, length=0, labelleft=True)
+            axis.grid(color=GRID, linewidth=0.8)
+            axis.set_axisbelow(True)
+            for (arm, label), color, marker in zip(
+                LIMIT_ARMS.items(), ("#257de0", "#f47230", "#00b894"), "osD"
+            ):
+                found = [limit_result(row, test_set, arm)[key] for row in rows]
+                # No accepted image means no error to show, not an error of zero.
+                values = [np.nan if value is None else 100 * value for value in found]
+                axis.plot(x, values, color=color, marker=marker, linewidth=2, markersize=6,
+                          markeredgecolor="white", label=label)
+            if key == "selective_risk":
+                axis.plot(x, [100 * row["limit"] for row in rows], color=MUTED, linewidth=1.5,
+                          linestyle=(0, (4, 3)), label="The error limit")
+            axis.set_xticks(x, [limit_name(row) for row in rows])
+            axis.set_xlim(-0.3, len(rows) - 0.7)
+            _label(axis, name if line == 0 else "", "Error limit" if line else "", unit)
+    for axis in axes[:, 0]:
+        axis.set_ylim(bottom=0)
+    figure.legend(
+        *axes[1, 0].get_legend_handles_labels(), loc="outside lower center", ncols=4,
+        frameon=False, fontsize=9, labelcolor=INK,
+    )
+    return _save(figure, folder, "figure9_error_limits")
+
+
 def make_all(config: Config, folder: Path) -> dict[str, str]:
     folder.mkdir(parents=True, exist_ok=True)
     figures = (
         convergence, grading, reliability_diagram, risk_coverage, confusion, drift, orchestrator,
-        agentic_loop,
+        agentic_loop, error_limits,
     )
     return {make.__name__: make(config, folder) for make in figures}

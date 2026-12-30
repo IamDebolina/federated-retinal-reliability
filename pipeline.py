@@ -30,13 +30,18 @@ def prepare(config: Config) -> None:
     if HELD_OUT_SITE in dataset_split.sites_with_one_grade(load_json(summary)):
         # The first version of this code read placeholder labels for Site D.
         print("Site D was prepared with the wrong labels. Making only Site D again")
-        for stage in ("evaluate", "report"):
+        for stage in ("evaluate", "limits", "report"):
             forget(config, stage)
         dataset_split.rebuild_held_out(download.download_aptos(config), config)
     dataset_split.check_grades(load_json(summary))
     if not archive.exists() or dataset_split.packed_summary(archive) != load_json(summary):
         print("Saving the prepared images")
         dataset_split.pack(config, archive)
+    if shutil.disk_usage(config.data_dir).free < 15e9:
+        # The prepared images are saved, so the raw downloads are no longer needed.
+        print("Removing the raw downloads to free disk space")
+        for name in ("eyepacs", "aptos"):
+            shutil.rmtree(config.raw_dir / name, ignore_errors=True)
     result = load_json(summary)
     save_json(config.path("data_summary.json"), result)
     for site, row in sorted(result["sites"].items()):
@@ -104,6 +109,18 @@ def evaluate(config: Config) -> None:
               f"Site D QWK {sets['site_D']['qwk']:.3f}")
 
 
+def limits(config: Config) -> None:
+    """The same tests with other error limits, to compare with the main one."""
+    from experiments.limits import run_limits
+
+    for row in run_limits(config)["limits"]:
+        loop = row["loop"]["internal_test"]["loop"]
+        risk = "" if loop["selective_risk"] is None else f", error {loop['selective_risk']:.1%}"
+        met = f"{loop['coverage']:.1%} handled by the AI{risk}" if row["loop_met"] else (
+            "not reachable, so every image is referred")
+        print(f"Limit {row['limit']:.0%}{' (main)' if row['main'] else ''}: {met}")
+
+
 def report(config: Config) -> None:
     """Paper figures and tables, report.html, MLflow log and the dashboard bundle."""
     from experiments.experiment_tracking import log_to_mlflow
@@ -118,26 +135,29 @@ def report(config: Config) -> None:
 
 STAGES = {
     f.__name__: f
-    for f in (prepare, baseline, fedavg, fedprox, reliability, agent, monitor, evaluate, report)
+    for f in (
+        prepare, baseline, fedavg, fedprox, reliability, agent, monitor, evaluate, limits, report,
+    )
 }
 # Raise a number when a stage changes, so that older saved results are made again.
 # 3 for the last two: anything older may have been made with the wrong Site D labels.
-VERSIONS = {"monitor": 2, "evaluate": 3, "report": 3}
+VERSIONS = {"monitor": 2, "evaluate": 3, "report": 4}
 TRAINING = ("baseline", "fedavg", "fedprox")
 # When a stage runs again, the results made from its old output must be made again too.
 USED_BY = {
-    "baseline": ("evaluate", "report"),
-    "fedavg": ("reliability", "agent", "monitor", "evaluate", "report"),
-    "fedprox": ("reliability", "agent", "monitor", "evaluate", "report"),
-    "reliability": ("agent", "monitor", "evaluate", "report"),
-    "agent": ("monitor", "evaluate", "report"),
-    "monitor": ("evaluate", "report"),
-    "evaluate": ("report",),
+    "baseline": ("evaluate", "limits", "report"),
+    "fedavg": ("reliability", "agent", "monitor", "evaluate", "limits", "report"),
+    "fedprox": ("reliability", "agent", "monitor", "evaluate", "limits", "report"),
+    "reliability": ("agent", "monitor", "evaluate", "limits", "report"),
+    "agent": ("monitor", "evaluate", "limits", "report"),
+    "monitor": ("evaluate", "limits", "report"),
+    "evaluate": ("limits", "report"),
+    "limits": ("report",),
 }
 OUTPUT_FOLDERS = {
     "baseline": ["baseline"], "fedavg": ["fedavg"], "fedprox": ["fedprox"],
     "reliability": ["reliability"], "monitor": ["monitoring"], "evaluate": ["evaluation"],
-    "report": ["paper"],
+    "limits": ["limits"], "report": ["paper"],
 }
 
 
@@ -164,6 +184,7 @@ NEEDED = {
     "agent": ("peer_model.pt", "reliability/loop.json", "reliability/policies/loop_v1.json"),
     "monitor": ("monitoring/summary.json",),
     "evaluate": ("evaluation/final.json",),
+    "limits": ("evaluation/limits.json",),
     "report": ("report.html", "dashboard_bundle.zip"),
 }
 
@@ -193,6 +214,8 @@ def training_is_damaged(config: Config, stage: str, finished: bool) -> bool:
 def run_stage(config: Config, name: str) -> None:
     if name in ("monitor", "evaluate") and not config.path("done", "agent").exists():
         run_stage(config, "agent")  # older notebooks have no cell for this stage
+    if name == "report" and not config.path("done", "limits").exists():
+        run_stage(config, "limits")
     marker = config.path("done", name)
     # The images live on the Colab machine, so check them again on every run.
     version = str(VERSIONS.get(name, 1))

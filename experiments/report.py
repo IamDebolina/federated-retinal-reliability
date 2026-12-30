@@ -108,7 +108,17 @@ def write_report(config: Config) -> Path:
         f"{settings['images_available']} test images; the spread does not include retraining.</p>",
         _table(tables["table5_orchestrator"]),
         figure("orchestrator", "Wrong AI answers and coverage per batch, five ways of working"),
-        "<h2>7. Drift monitoring</h2>",
+        "<h2>7. The same system with other error limits</h2>",
+        f"<p>{config.target_risk:.0%} is the main limit. The others were added after a first run "
+        "on the quick profile, where no threshold met the main limit and every image was referred. "
+        "The list was fixed before this comparison was run and every limit is shown. Thresholds "
+        "come from validation images only. A limit that is not reachable there accepts "
+        "nothing.</p>",
+        _table(tables["table8_error_limits"]),
+        figure("error_limits", "Coverage and error at each error limit"),
+        "<h3>Camera change at each limit</h3>",
+        _table(tables["table9_limits_camera_change"]),
+        "<h2>8. Drift monitoring</h2>",
         _table(tables["table6_drift"]),
         f"<p>{html.escape(outcome)}</p>",
         "<p class='muted'>A measurement counts as moved when its PSI is above 0.25 and a "
@@ -117,6 +127,8 @@ def write_report(config: Config) -> Path:
         "<h2>Limits to state in a paper</h2><ul>"
         "<li>The sites are simulated from public datasets. They are not real hospitals, and the "
         "camera change is simulated too.</li>"
+        "<li>State that the other error limits were added after seeing a first quick run. Some "
+        "test images of the full profile, including part of Site D, were also in that run.</li>"
         "<li>Each model was trained once. Repeating training with other seeds would show how much "
         "the differences vary.</li>"
         "<li>Federated training keeps images local, but model updates can still leak information. "

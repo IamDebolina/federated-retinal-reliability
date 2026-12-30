@@ -65,7 +65,9 @@ def calibration_table(config: Config) -> pd.DataFrame:
 
 def abstention_table(config: Config) -> pd.DataFrame:
     final = load_json(config.path("evaluation", "final.json"))
-    rules = {"confidence_only": "Confidence only", "full_rule": "All checks"}
+    met = load_json(config.path("reliability", "calibration.json"))["threshold"]["target_met"]
+    confidence = "Confidence only" + ("" if met else " (best threshold, but it failed the limit)")
+    rules = {"confidence_only": confidence, "full_rule": "All checks"}
     rows = []
     for key, label in TEST_SETS.items():
         results = final["reliability"][key]
@@ -149,6 +151,57 @@ def drift_table(config: Config) -> pd.DataFrame:
     )
 
 
+LIMIT_ARMS = {
+    "confidence_only": "Confidence only", "no_loop": "All checks, no loop", "loop": "Agentic loop",
+}
+
+
+def limit_name(row: dict) -> str:
+    return f"{row['limit']:.0%}" + (" (main)" if row["main"] else "")
+
+
+def limit_result(row: dict, test_set: str, arm: str) -> dict:
+    source = row["confidence_only"][test_set] if arm == "confidence_only" else None
+    return source or row["loop"][test_set][arm]
+
+
+def limits_table(config: Config) -> pd.DataFrame:
+    rows = []
+    for row in load_json(config.path("evaluation", "limits.json"))["limits"]:
+        for key, label in TEST_SETS.items():
+            for arm, name in LIMIT_ARMS.items():
+                m = limit_result(row, key, arm)
+                rows.append(
+                    {
+                        "Error limit": limit_name(row), "Tested on": label, "Way of working": name,
+                        "Limit reachable on validation":
+                            "Yes" if row["loop_met" if arm == "loop" else "policy_met"] else "No",
+                        "Handled by AI": percent(m["coverage"]),
+                        "Error if used": percent(m["selective_risk"]),
+                        "Accepted": m["accepted"],
+                        "Referable cases missed": m["missed_referable"],
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
+def limits_shift_table(config: Config) -> pd.DataFrame:
+    names = {"normal": "Before the camera change", "changed": "After the camera change"}
+    rows = []
+    for row in load_json(config.path("evaluation", "limits.json"))["limits"]:
+        for phase, label in names.items():
+            for m in (r for r in row["ablation"]["phases"] if r["phase"] == phase):
+                rows.append(
+                    {
+                        "Error limit": limit_name(row), "Images": label,
+                        "Way of working": ARMS[m["arm"]], "Handled by AI": percent(m["coverage"]),
+                        "Error if used": percent(m["error_if_used"]),
+                        "Wrong AI answers per 100 images": f"{m['wrong_per_100']:.1f}",
+                    }
+                )
+    return pd.DataFrame(rows)
+
+
 CAPTIONS = {
     "table1_data": (data_table, "Images per site and grade"),
     "table2_grading": (grading_table, "Central and federated grading results"),
@@ -157,6 +210,10 @@ CAPTIONS = {
     "table5_orchestrator": (ablation_table, "Handling a simulated camera change"),
     "table6_drift": (drift_table, "Drift monitoring"),
     "table7_agentic_loop": (loop_table, "Effect of the agentic loop and of each tool"),
+    "table8_error_limits": (limits_table, "The same system with other error limits"),
+    "table9_limits_camera_change": (
+        limits_shift_table, "Handling a simulated camera change with other error limits",
+    ),
 }
 
 
