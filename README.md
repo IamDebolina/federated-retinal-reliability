@@ -73,6 +73,17 @@ The 15% limit is the main result. The other limits were added after a first quic
 
 Report wrong answers and coverage together: an agent that refers more cases makes fewer mistakes partly because it answers less.
 
+### Research paper figures
+
+`research_figures/` draws three journal-style figures from a finished run: coverage against selective risk, the contribution of each agentic component, and reliability under distribution shift. Open [`notebooks/paper_figures.ipynb`](https://colab.research.google.com/github/iamdebolina/federated-retinal-reliability/blob/HEAD/notebooks/paper_figures.ipynb) in Colab, or run:
+
+```
+python -m research_figures.collect   # one row per test image, with the saved models and limits
+python -m research_figures.draw      # PNG (300 dpi), PDF, SVG, captions.md and the numbers
+```
+
+Nothing is trained or tuned, and the original results stay as they are. `collect` stops if its totals differ from `evaluation/final.json`. Intervals resample patients within one training run, so they do not show the variation between seeds. If the agentic workflow accepted no image, figures 2 and 3 are not drawn.
+
 ## Dashboard
 
 The notebook opens it from Colab. Its first page is **Examine a picture**: choose one or more photos and see the output, every step the agents took, and a heatmap. The other pages show the clinician queue, policies, results and monitoring. To run it on Windows instead:
@@ -132,6 +143,7 @@ Site D is opened only by the final test, after every setting is fixed.
 | `agents/` | Case agent (the loop), its tools, and the quality, audit and reliability agents |
 | `monitoring/` | Metrics, drift detection, camera-change simulation |
 | `experiments/` | Evaluation, orchestrator comparison, figures, tables, report |
+| `research_figures/` | Figures for the research paper, separate from training |
 | `api/`, `dashboard/` | FastAPI and Streamlit |
 
 `python pipeline.py all --profile quick` runs everything without the notebook. `--redo` repeats a stage and everything after it. `python examine.py photo.jpg` examines a picture from the command line.
