@@ -57,6 +57,8 @@ In Google Drive, under `federated_retinal_reliability/quick` or `/full`:
 | `dashboard_bundle.zip` | What the dashboard needs on your laptop |
 | `mlflow.db` | Training curves for MLflow |
 
+To make the folder simpler after a run has finished, open [`notebooks/tidy_drive.ipynb`](https://colab.research.google.com/github/iamdebolina/federated-retinal-reliability/blob/HEAD/notebooks/tidy_drive.ipynb). It copies the results to one easy folder, lists the files that are no longer needed and removes them only if you type `yes`.
+
 ### Comparisons for a paper
 
 | Question | Compared | Files in `paper/` |

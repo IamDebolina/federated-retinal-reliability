@@ -198,9 +198,13 @@ def training_is_damaged(config: Config, stage: str, finished: bool) -> bool:
     """True when Google Drive lost part of a training run, which a closed runtime can cause."""
     folder = config.output_dir / stage
     checkpoint = folder / "last.pt"
-    if not checkpoint.exists():
-        return finished
+    if not checkpoint.exists() and not finished:
+        return False
     try:
+        if not checkpoint.exists():  # tidy.py removes it once training has finished
+            planned = config.baseline_epochs if stage == "baseline" else config.rounds
+            complete = len(load_json(folder / "history.json")) >= planned
+            return not (complete and zipfile.is_zipfile(folder / "best.pt"))
         # A model file that was cut short is no longer a complete zip archive.
         if not all(zipfile.is_zipfile(folder / name) for name in ("last.pt", "best.pt")):
             return True
