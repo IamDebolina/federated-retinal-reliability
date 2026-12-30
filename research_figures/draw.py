@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
+from matplotlib.patheffects import withStroke
 
 from research_figures.intervals import risk_curve, summarize, summarize_streams
 from research_figures.style import (
@@ -56,6 +57,7 @@ APPROACHES = [
     ("Monitoring-enabled", MONITORING, "orchestrator", None),
     ("Full agentic workflow", AGENTIC, "agentic_loop", "full"),
 ]
+HALO = [withStroke(linewidth=2, foreground="white")]  # keeps labels readable over lines
 RISK, COVERAGE = "Error rate among accepted (%)", "Coverage (%)"
 
 
@@ -90,7 +92,21 @@ def _marker(arm: str, color: str, facts: dict) -> dict:
     return {"color": color, "markersize": 6, "markerfacecolor": "white", "markeredgewidth": 1.4}
 
 
-def figure1(curves: dict, metrics, facts, folder: Path) -> None:
+def other_limits(limits: list[dict], name: str) -> dict[tuple, list[str]]:
+    """The agentic workflow at the other error limits: point (in %) to the limits that gave it.
+
+    A limit that accepted nothing has no error rate, so it has no point.
+    """
+    points: dict[tuple, list[str]] = {}
+    for row in limits:
+        result = row["loop"][name]["loop"]
+        if not row["main"] and result["selective_risk"] is not None:
+            place = (100 * result["coverage"], 100 * result["selective_risk"])
+            points.setdefault(place, []).append(f"{row['limit']:.0%}")
+    return points
+
+
+def figure1(curves: dict, metrics, facts, folder: Path, limits: list[dict] = ()) -> None:
     """Coverage against selective risk. curves holds a risk_curve table for each set."""
     names = ("internal_test", "site_D")
     figure, axes = new_figure(1, 2, 3.45, "Coverage and selective risk", sharey=True)
@@ -106,8 +122,9 @@ def figure1(curves: dict, metrics, facts, folder: Path) -> None:
             x = pick(metrics, set=name, arm=arm, metric="coverage")
             y = pick(metrics, set=name, arm=arm, metric="selective_risk")
             if not x.accepted:
-                axis.text(0.03, 0.95, f"{label}: no image accepted (0% coverage)",
-                          transform=axis.transAxes, fontsize=7, color=INK, va="top")
+                note = f"{label}: no image accepted at the {facts['target_risk']:.0%} limit"
+                axis.text(0.03, 0.95, note, transform=axis.transAxes, fontsize=7, color=INK,
+                          va="top")
                 continue
             error_bars(axis, 100 * x.value, 100 * y.value, y, "y", color)
             if arm != "base":
@@ -115,6 +132,12 @@ def figure1(curves: dict, metrics, facts, folder: Path) -> None:
             axis.plot(100 * x.value, 100 * y.value, marker, zorder=5, clip_on=False,
                       **_marker(arm, color, facts))
             top = max(top, 100 * np.nanmax([y.value, y.high]))
+        for (across, up), labels in other_limits(limits, name).items():
+            axis.plot(across, up, "D", color=AGENTIC, markersize=4.5, markerfacecolor="white",
+                      markeredgewidth=1.1, zorder=4, clip_on=False)
+            axis.annotate(", ".join(labels), (across, up), xytext=(-5, 4), fontsize=6.5, color=INK,
+                          textcoords="offset points", ha="right", zorder=6, path_effects=HALO)
+            top = max(top, up)
         axis.set_title(f"({letter}) {SETS[name]}, n = {x.n:,}")
         percent_axis(axis, COVERAGE, 104)
         axis.set_xticks(range(0, 101, 20))
@@ -126,6 +149,10 @@ def figure1(curves: dict, metrics, facts, folder: Path) -> None:
                label=label + ("" if _approved(arm, facts) else " (limit missed the target)"))
         for arm, (label, color, marker) in TRADE_OFF.items() if arm in drawn
     ]
+    if any(other_limits(limits, name) for name in names):
+        handles.append(Line2D([], [], color=AGENTIC, marker="D", linestyle="", markersize=4.5,
+                              markerfacecolor="white", markeredgewidth=1.1,
+                              label="Agentic workflow, other error limits"))
     handles += [
         Line2D([], [], color=CONFIDENCE, linewidth=1.3, alpha=0.75, label="All confidence limits"),
         Line2D([], [], color=MUTED, linewidth=0.9, linestyle=(0, (4, 3)),
@@ -281,7 +308,35 @@ def compare(table: pd.DataFrame, **where) -> str:
     return f"{coverage}; {change(pick(table, metric='selective_risk', **where), 'selective risk')}"
 
 
-def captions(metrics, streams, facts, complete: bool) -> str:
+def _limits_caption(limits: list[dict], target: str) -> str:
+    if not limits:
+        return ""
+    return (
+        f" The main result uses the {target} error limit. Small open diamonds show the agentic "
+        "workflow refitted for other limits (labelled), without intervals. Those limits were "
+        "added after a first quick run and all of them are reported. Each was fitted without "
+        "test or Site D images."
+    )
+
+
+def _limits_text(limits: list[dict]) -> list[str]:
+    lines = ["- Agentic workflow at the other error limits:"] if limits else []
+    for row in limits:
+        if row["main"]:
+            continue
+        parts = []
+        for name in ("internal_test", "site_D"):
+            result = row["loop"][name]["loop"]
+            parts.append(f"{SETS[name]}: " + (
+                "no image accepted, so no error rate" if result["selective_risk"] is None else
+                f"coverage {result['coverage']:.1%}, selective risk {result['selective_risk']:.1%}"
+            ))
+        met = "" if row["loop_met"] else " (could not be met on the policy split)"
+        lines.append(f"  - {row['limit']:.0%}{met}: {'; '.join(parts)}.")
+    return lines
+
+
+def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -> str:
     stream, target = facts["stream"], f"{facts['target_risk']:.0%}"
     counts = metrics.drop_duplicates("set").set_index("set")["n"]
     common = (
@@ -305,7 +360,8 @@ def captions(metrics, streams, facts, complete: bool) -> str:
         f"images of Sites A, B and C (n = {counts['internal_test']:,}). (b) Held-out Site D "
         f"(n = {counts['site_D']:,}). The line shows every possible confidence limit and is "
         "descriptive only; the marked limits were fixed beforehand on the policy split. An error "
-        f"is any grade other than the reference grade. {common}", "",
+        f"is any grade other than the reference grade. {common}"
+        f"{_limits_caption(limits, target)}", "",
         "**Interpretation.**",
     ]
     for name in ("internal_test", "site_D"):
@@ -317,6 +373,7 @@ def captions(metrics, streams, facts, complete: bool) -> str:
                          f"selective risk {share(risk)}.")
         lines.append("  - Full workflow compared with confidence-based abstention: "
                      f"{compare(metrics, set=name, arm='confidence')}.")
+    lines += _limits_text(limits)
     if not complete:
         lines += ["", "## Figures 2 and 3: not drawn", "",
                   "The full agentic workflow accepted no internal test image, so its error rate is "
@@ -402,7 +459,9 @@ def draw(folder: Path) -> None:
     streams.to_csv(folder / "metrics_camera_change.csv", index=False)
     base = decisions[decisions["arm"] == "base"]
     curves = {name: risk_curve(base[base["set"] == name]) for name in ("internal_test", "site_D")}
-    figure1(curves, metrics, facts, folder)
+    saved = data / "limits.json"
+    limits = json.loads(saved.read_text(encoding="utf-8"))["limits"] if saved.exists() else []
+    figure1(curves, metrics, facts, folder, limits)
     complete = bool(pick(metrics, set="internal_test", arm="full", metric="coverage").accepted)
     if complete:
         figure2(metrics, facts, folder)
@@ -412,7 +471,8 @@ def draw(folder: Path) -> None:
               "nothing to compare.")
         for old in (*folder.glob("figure2_*"), *folder.glob("figure3_*")):
             old.unlink()  # drawn from an earlier run, so no longer true
-    (folder / "captions.md").write_text(captions(metrics, streams, facts, complete), "utf-8")
+    text = captions(metrics, streams, facts, complete, limits)
+    (folder / "captions.md").write_text(text, "utf-8")
     print(f"Figures (PNG, PDF, SVG), captions and numbers: {folder}")
 
 

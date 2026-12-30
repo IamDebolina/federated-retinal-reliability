@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from research_figures.collect import compare_with_saved
-from research_figures.draw import ABLATION, APPROACHES, draw
+from research_figures.draw import ABLATION, APPROACHES, draw, other_limits
 from research_figures.intervals import risk_curve, summarize, summarize_streams, wilson
 
 
@@ -138,3 +138,21 @@ def test_results_from_another_system_are_refused():
     final["loop"]["site_D"]["loop"]["coverage"] += 0.05
     with pytest.raises(SystemExit):
         compare_with_saved(final, table, played)
+
+
+def test_other_limits_are_shown_without_inventing_an_error(tmp_path):
+    def row(limit, coverage, risk, main=False):
+        result = {"loop": {"coverage": coverage, "selective_risk": risk}}
+        return {"limit": limit, "main": main, "loop_met": risk is not None,
+                "loop": {"internal_test": result, "site_D": result}}
+
+    rows = [row(0.10, 0.0, None), row(0.15, 0.4, 0.1, main=True), row(0.20, 0.6, 0.18),
+            row(0.25, 0.8, 0.22), row(0.30, 0.8, 0.22)]
+    points = other_limits(rows, "site_D")
+    assert list(points.values()) == [["20%"], ["25%", "30%"]]
+    write_run(tmp_path)
+    (tmp_path / "data" / "limits.json").write_text(json.dumps({"limits": rows}))
+    draw(tmp_path)
+    text = (tmp_path / "captions.md").read_text()
+    assert "10% (could not be met on the policy split)" in text
+    assert "added after a first quick run" in text and "nan" not in text

@@ -7,6 +7,7 @@ It trains nothing, chooses nothing and writes only to the new folder research_fi
 
 import hashlib
 import json
+import shutil
 import time
 from dataclasses import asdict
 
@@ -223,6 +224,11 @@ def collect(config: Config) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     decisions.to_csv(folder / "decisions.csv", index=False)
     streams.reset_index().to_csv(folder / "streams.csv", index=False)
+    other_limits = config.output_dir / "evaluation" / "limits.json"  # see experiments/limits.py
+    if other_limits.exists():
+        shutil.copyfile(other_limits, folder / "limits.json")
+    else:
+        (folder / "limits.json").unlink(missing_ok=True)
     training = details["details"]
     save_json(folder / "provenance.json", {
         "profile": training.get("profile", config.profile), "seed": config.seed,
