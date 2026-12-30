@@ -215,11 +215,32 @@ def training_is_damaged(config: Config, stage: str, finished: bool) -> bool:
         return True
 
 
+def is_finished(config: Config, stage: str) -> bool:
+    marker = config.path("done", stage)
+    if not marker.exists():
+        return False
+    if marker.read_text().replace("done", "1") != str(VERSIONS.get(stage, 1)):
+        return False
+    if stage in TRAINING:
+        return not training_is_damaged(config, stage, True)
+    return not files_are_missing(config, stage)
+
+
+def finish_earlier_steps(config: Config, name: str) -> None:
+    """Make a stage safe to run on its own, for example on a new Colab machine.
+
+    The images may still be only in Google Drive, and a model may be only partly trained.
+    """
+    for earlier in STAGES:
+        if name in USED_BY.get(earlier, ()) and not is_finished(config, earlier):
+            print(f"[{name}] needs the unfinished step '{earlier}' first")
+            run_stage(config, earlier)
+    if name != "prepare" and not (config.data_dir / "summary.json").exists():
+        print(f"[{name}] needs the prepared images first")
+        run_stage(config, "prepare")
+
+
 def run_stage(config: Config, name: str) -> None:
-    if name in ("monitor", "evaluate") and not config.path("done", "agent").exists():
-        run_stage(config, "agent")  # older notebooks have no cell for this stage
-    if name == "report" and not config.path("done", "limits").exists():
-        run_stage(config, "limits")
     marker = config.path("done", name)
     # The images live on the Colab machine, so check them again on every run.
     version = str(VERSIONS.get(name, 1))
@@ -239,6 +260,7 @@ def run_stage(config: Config, name: str) -> None:
     if saved and name != "prepare":
         print(f"[{name}] already finished, skipping")
         return
+    finish_earlier_steps(config, name)
     for later in USED_BY.get(name, ()):
         forget(config, later)
     start = time.time()

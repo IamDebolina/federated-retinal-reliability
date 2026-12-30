@@ -58,6 +58,26 @@ def test_training_files_are_checked(config):
         assert pipeline.training_is_damaged(config, "fedavg", finished=True)
 
 
+def test_a_later_step_first_finishes_what_it_needs(config, monkeypatch):
+    """A new Colab machine: only the reliability cell is run and FedProx was cut off."""
+    save_training(config, 3)
+    for stage in ("prepare", "baseline", "fedavg"):
+        config.path("done", stage).write_text("1")
+    ran = []
+
+    def fake(stage):
+        def run(c):
+            ran.append(stage)
+            if stage == "prepare":
+                save_json(c.data_dir / "summary.json", {})
+        return run
+
+    for stage in ("prepare", "baseline", "fedavg", "fedprox", "reliability"):
+        monkeypatch.setitem(pipeline.STAGES, stage, fake(stage))
+    pipeline.run_stage(config, "reliability")
+    assert ran == ["prepare", "fedprox", "reliability"]
+
+
 def test_results_made_from_an_old_model_are_forgotten(config, monkeypatch):
     save_training(config, 3)
     for stage in ("baseline", "fedavg", "fedprox", "reliability", "evaluate", "report"):
@@ -66,6 +86,7 @@ def test_results_made_from_an_old_model_are_forgotten(config, monkeypatch):
     (config.output_dir / "fedavg" / "best.pt").unlink()
     ran = []
     monkeypatch.setitem(pipeline.STAGES, "fedavg", lambda c: ran.append("fedavg"))
+    save_json(config.data_dir / "summary.json", {})
     pipeline.run_stage(config, "fedavg")
     left = sorted(path.name for path in (config.output_dir / "done").iterdir())
     assert ran == ["fedavg"] and left == ["baseline", "fedavg", "fedprox"]
