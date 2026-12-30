@@ -224,9 +224,13 @@ def check_grades(summary: dict) -> None:
         )
 
 
-def packed_summary(archive: Path) -> dict:
-    with tarfile.open(archive) as tar:
-        return json.load(tar.extractfile("summary.json"))
+def packed_summary(archive: Path) -> dict | None:
+    """The summary inside a saved archive, or None when the file is damaged."""
+    try:
+        with tarfile.open(archive) as tar:
+            return json.load(tar.extractfile("summary.json"))
+    except (tarfile.TarError, EOFError, KeyError, ValueError):
+        return None
 
 
 def pack(config: Config, archive: Path) -> None:
@@ -242,7 +246,32 @@ def pack(config: Config, archive: Path) -> None:
     temporary.replace(archive)
 
 
-def unpack(config: Config, archive: Path) -> None:
-    config.data_dir.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(archive) as tar:
-        tar.extractall(config.data_dir, filter="data")
+def unpack(config: Config, archive: Path) -> bool:
+    """Restore the prepared folders. Returns False, leaving nothing, if the archive is damaged."""
+    summary = packed_summary(archive)
+    if summary is not None:
+        config.data_dir.mkdir(parents=True, exist_ok=True)
+        try:
+            with tarfile.open(archive) as tar:
+                images = (member for member in tar if member.name != "summary.json")
+                tar.extractall(config.data_dir, members=images, filter="data")
+            if _all_images_present(config):
+                # Written last: its presence means that everything else is there.
+                save_json(config.data_dir / "summary.json", summary)
+                return True
+        except (tarfile.TarError, EOFError):
+            pass
+    for site in (*TRAIN_SITES, HELD_OUT_SITE):
+        shutil.rmtree(config.data_dir / f"site_{site}", ignore_errors=True)
+    return False
+
+
+def _all_images_present(config: Config) -> bool:
+    for site in (*TRAIN_SITES, HELD_OUT_SITE):
+        folder = config.data_dir / f"site_{site}"
+        if not (folder / "manifest.csv").exists():
+            return False
+        names = {f"images/{path.name}" for path in (folder / "images").glob("*.jpg")}
+        if not set(pd.read_csv(folder / "manifest.csv")["path"]) <= names:
+            return False
+    return True

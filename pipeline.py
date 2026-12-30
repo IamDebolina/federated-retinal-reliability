@@ -6,9 +6,10 @@ Finished stages are skipped, so running everything again continues where it stop
 import argparse
 import shutil
 import time
+import zipfile
 
 from common.config import HELD_OUT_SITE, Config, load_config
-from common.io import load_json, save_json
+from common.io import load_json, load_torch, save_json
 
 
 def prepare(config: Config) -> None:
@@ -19,7 +20,9 @@ def prepare(config: Config) -> None:
     archive = config.path("prepared_images.tar")
     if not summary.exists() and archive.exists():
         print("Restoring the prepared images saved earlier")
-        dataset_split.unpack(config, archive)
+        if not dataset_split.unpack(config, archive):
+            print("That saved copy is incomplete, so the images are prepared again")
+            archive.unlink()
     if not summary.exists():
         eyepacs = download.download_eyepacs(config)
         aptos = download.download_aptos(config)
@@ -38,6 +41,7 @@ def prepare(config: Config) -> None:
     save_json(config.path("data_summary.json"), result)
     for site, row in sorted(result["sites"].items()):
         print(f"Site {site}: {row['images']} images, per grade {row['grades']}")
+    print("Every site has images of several grades, as it should")
 
 
 def baseline(config: Config) -> None:
@@ -117,7 +121,19 @@ STAGES = {
     for f in (prepare, baseline, fedavg, fedprox, reliability, agent, monitor, evaluate, report)
 }
 # Raise a number when a stage changes, so that older saved results are made again.
-VERSIONS = {"monitor": 2, "evaluate": 2, "report": 2}
+# 3 for the last two: anything older may have been made with the wrong Site D labels.
+VERSIONS = {"monitor": 2, "evaluate": 3, "report": 3}
+TRAINING = ("baseline", "fedavg", "fedprox")
+# When a stage runs again, the results made from its old output must be made again too.
+USED_BY = {
+    "baseline": ("evaluate", "report"),
+    "fedavg": ("reliability", "agent", "monitor", "evaluate", "report"),
+    "fedprox": ("reliability", "agent", "monitor", "evaluate", "report"),
+    "reliability": ("agent", "monitor", "evaluate", "report"),
+    "agent": ("monitor", "evaluate", "report"),
+    "monitor": ("evaluate", "report"),
+    "evaluate": ("report",),
+}
 OUTPUT_FOLDERS = {
     "baseline": ["baseline"], "fedavg": ["fedavg"], "fedprox": ["fedprox"],
     "reliability": ["reliability"], "monitor": ["monitoring"], "evaluate": ["evaluation"],
@@ -138,6 +154,42 @@ def forget(config: Config, stage: str) -> None:
         shutil.rmtree(config.output_dir / folder, ignore_errors=True)
 
 
+# Files a finished stage must have left behind, because later stages read them.
+NEEDED = {
+    "reliability": (
+        "final_model.pt", "selection.json", "reliability/calibration.json",
+        "reliability/novelty.npz", "reliability/policies/policy_v1.json",
+        "reliability/policies/reference_v1.csv",
+    ),
+    "agent": ("peer_model.pt", "reliability/loop.json", "reliability/policies/loop_v1.json"),
+    "monitor": ("monitoring/summary.json",),
+    "evaluate": ("evaluation/final.json",),
+    "report": ("report.html", "dashboard_bundle.zip"),
+}
+
+
+def files_are_missing(config: Config, stage: str) -> bool:
+    files = [config.output_dir / name for name in NEEDED.get(stage, ())]
+    return not all(file.exists() and file.stat().st_size > 0 for file in files)
+
+
+def training_is_damaged(config: Config, stage: str, finished: bool) -> bool:
+    """True when Google Drive lost part of a training run, which a closed runtime can cause."""
+    folder = config.output_dir / stage
+    checkpoint = folder / "last.pt"
+    if not checkpoint.exists():
+        return finished
+    try:
+        # A model file that was cut short is no longer a complete zip archive.
+        if not all(zipfile.is_zipfile(folder / name) for name in ("last.pt", "best.pt")):
+            return True
+        saved = load_torch(checkpoint)
+        steps = saved.get("round", saved.get("epoch"))
+        return len(load_json(folder / "history.json")) < steps
+    except (OSError, ValueError, RuntimeError):
+        return True
+
+
 def run_stage(config: Config, name: str) -> None:
     if name in ("monitor", "evaluate") and not config.path("done", "agent").exists():
         run_stage(config, "agent")  # older notebooks have no cell for this stage
@@ -149,9 +201,19 @@ def run_stage(config: Config, name: str) -> None:
         print(f"[{name}] was made by an older version of the code")
         forget(config, name)
         saved = None
+    if name in TRAINING:
+        damaged = training_is_damaged(config, name, saved is not None)
+    else:
+        damaged = saved is not None and files_are_missing(config, name)
+    if damaged:
+        print(f"[{name}] some saved files are missing or incomplete, so it starts again")
+        forget(config, name)
+        saved = None
     if saved and name != "prepare":
         print(f"[{name}] already finished, skipping")
         return
+    for later in USED_BY.get(name, ()):
+        forget(config, later)
     start = time.time()
     print(f"[{name}] {STAGES[name].__doc__}", flush=True)
     STAGES[name](config)
