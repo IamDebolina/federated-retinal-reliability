@@ -88,7 +88,9 @@ def _approved(arm: str, facts: dict) -> bool:
 
 def _marker(arm: str, color: str, facts: dict) -> dict:
     if _approved(arm, facts):
-        return {"color": color, "markersize": 6.5, "markeredgecolor": "white",
+        # A larger circle stays visible under the diamond.
+        size = 9.5 if arm == "confidence" else 5.5
+        return {"color": color, "markersize": size, "markeredgecolor": "white",
                 "markeredgewidth": 0.8}
     return {"color": color, "markersize": 6, "markerfacecolor": "white", "markeredgewidth": 1.4}
 
@@ -105,6 +107,20 @@ def other_limits(limits: list[dict], name: str) -> dict[tuple, list[str]]:
             place = (100 * result["coverage"], 100 * result["selective_risk"])
             points.setdefault(place, []).append(f"{row['limit']:.0%}")
     return points
+
+
+def label_groups(points: dict[tuple, list[str]], apart: float = 6.0) -> list[tuple]:
+    """One label for points too close to label separately: (x, y, text), at the leftmost point."""
+    groups: list[tuple] = []
+    last = -np.inf
+    for (across, up), labels in sorted(points.items()):
+        if across - last < apart:
+            x, y, text = groups[-1]
+            groups[-1] = (x, max(y, up), ", ".join([text, *labels]))
+        else:
+            groups.append((across, up, ", ".join(labels)))
+        last = across
+    return groups
 
 
 def figure1(curves: dict, metrics, facts, folder: Path, limits: list[dict] = ()) -> None:
@@ -133,12 +149,18 @@ def figure1(curves: dict, metrics, facts, folder: Path, limits: list[dict] = ())
             axis.plot(100 * x.value, 100 * y.value, marker, zorder=5, clip_on=False,
                       **_marker(arm, color, facts))
             top = max(top, 100 * np.nanmax([y.value, y.high]))
-        for (across, up), labels in other_limits(limits, name).items():
+        others = other_limits(limits, name)
+        for across, up in others:
             axis.plot(across, up, "D", color=AGENTIC, markersize=4.5, markerfacecolor="white",
                       markeredgewidth=1.1, zorder=4, clip_on=False)
-            axis.annotate(", ".join(labels), (across, up), xytext=(-5, 4), fontsize=6.5, color=INK,
-                          textcoords="offset points", ha="right", zorder=6, path_effects=HALO)
             top = max(top, up)
+        groups = label_groups(others)
+        for across, up, text in groups:
+            # Only the last label goes above, so that neighbouring labels cannot stack.
+            place = (-5, 4) if (across, up, text) == groups[-1] else (3, -12)
+            axis.annotate(text, (across, up), xytext=place, fontsize=6.5, color=INK,
+                          textcoords="offset points", ha="right" if place[0] < 0 else "center",
+                          zorder=6, path_effects=HALO)
         axis.set_title(f"({letter}) {SETS[name]}, n = {x.n:,}")
         percent_axis(axis, COVERAGE, 104)
         axis.set_xticks(range(0, 101, 20))
@@ -370,7 +392,20 @@ def _limits_text(limits: list[dict]) -> list[str]:
     return lines
 
 
-def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -> str:
+def _recomputed(facts: dict) -> str:
+    """How far the recomputed values are from the totals the experiment saved."""
+    largest = 100 * max((row["difference"] for row in facts.get("checks", [])), default=0)
+    if largest < 0.05:
+        return ""
+    return (
+        "- Figures 1 and 3 use decisions recomputed from the saved models and limits. They differ "
+        f"from the totals saved by the experiment by at most {largest:.2f} percentage points of "
+        "all images, so a figure and a table can differ in the last digit."
+    )
+
+
+def captions(metrics, streams, facts, complete: bool, limits: list[dict] = (),
+             curves: dict | None = None) -> str:
     target = f"{facts['target_risk']:.0%}"
     counts = metrics.drop_duplicates("set").set_index("set")["n"]
     common = (
@@ -418,6 +453,17 @@ def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -
     if outside.low > facts["target_risk"]:
         lines.append(f"- On Site D the error among accepted images is above the {target} limit, "
                      "so a limit set on Sites A, B and C does not carry over to Site D.")
+    if curves:
+        curve = curves["site_D"]
+        first = curve.iloc[(curve["coverage"] - 0.1).abs().argmin()]
+        overall = pick(metrics, set="site_D", arm="base", metric="selective_risk").value
+        if first.risk > overall:
+            lines.append(
+                f"- On Site D the most confident {first.coverage:.0%} of images have an error rate "
+                f"of {100 * first.risk:.1f}%, above the {100 * overall:.1f}% for all images. High "
+                "confidence is therefore not a reliable sign of a correct grade there. This was "
+                "seen after the test and was not used to set any limit."
+            )
     if not complete:
         lines += ["", "## Figures 2 and 3: not drawn", "",
                   "The full agentic workflow accepted no internal test image, so its error rate is "
@@ -540,11 +586,14 @@ def _shift_text(metrics, streams, facts, counts) -> list[str]:
         "- Sites A, B and C are parts of EyePACS and the camera change is simulated.",
         "- The agentic limits were chosen partly on policy images with the same kind of simulated "
         "camera change. The fixed threshold was not, so Figures 2b and 3a favour the full "
-        "workflow.",
+        "workflow." if loop_is_on(facts) else
+        "- In Figure 2 the settings were chosen for the full workflow and not chosen again after "
+        "removing a component.",
         "- APTOS gives no patient ids, so Site D intervals treat every image as a separate patient "
         "and may be slightly too narrow.",
+        _recomputed(facts),
     ]
-    return lines
+    return [line for i, line in enumerate(lines) if line or i < len(lines) - 1]
 
 
 def draw(folder: Path) -> None:
@@ -583,7 +632,7 @@ def draw(folder: Path) -> None:
               "nothing to compare.")
         for old in (*folder.glob("figure2_*"), *folder.glob("figure3_*")):
             old.unlink()  # drawn from an earlier run, so no longer true
-    text = captions(metrics, streams, facts, complete, limits)
+    text = captions(metrics, streams, facts, complete, limits, curves)
     (folder / "captions.md").write_text(text, "utf-8")
     print(f"Figures (PNG, PDF, SVG), captions and numbers: {folder}")
 
