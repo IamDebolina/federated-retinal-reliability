@@ -88,12 +88,12 @@ Nothing is trained or tuned, and the original results stay as they are. `collect
 
 ## Dashboard
 
-The notebook opens it from Colab. Its first page is **Examine a picture**: choose one or more photos and see the output, every step the agents took, and a heatmap. The other pages show the clinician queue, policies, results and monitoring. To run it on Windows instead:
+The notebook opens it from Colab. Its first page, **Eye photo check**, is for everyone: add a photo and read the result in plain words. The menu at the top left opens the pages for specialists: several pictures with every step, the clinician queue, results, monitoring and policies. To run it on Windows instead:
 
 1. Install [Python](https://www.python.org/downloads/) 3.11 or newer.
 2. On this GitHub page choose **Code > Download ZIP**, and unzip it.
 3. Put `dashboard_bundle.zip` from Google Drive into that folder.
-4. Double-click `run_dashboard.bat`. The first start installs packages and takes several minutes.
+4. Double-click `run_dashboard.bat`. If Windows shows a blue warning, choose **More info > Run anyway**. The first start installs packages and takes several minutes. Keep the black window open while you use the app.
 
 On Mac or Linux: `pip install -r requirements-app.txt`, unzip the bundle into `outputs/`, then `streamlit run dashboard/app.py`.
 

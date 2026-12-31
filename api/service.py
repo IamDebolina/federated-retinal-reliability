@@ -10,6 +10,7 @@ import pandas as pd
 
 from agents.audit_agent import AuditAgent
 from agents.case_agent import ALL_TOOLS, SECOND_OPINION, examine, load_settings
+from agents.site_qc_agent import SiteQCAgent
 from agents.tools import Look, Toolbox, enhance, heatmap
 from common.config import CLASS_NAMES, DISCLAIMER, HELD_OUT_SITE, TRAIN_SITES, Config
 from common.io import load_json, load_torch
@@ -55,13 +56,15 @@ class GradingService:
         self.check_site(site)
         store = self.orchestrator.store
         policy, status = store.active(site), self.orchestrator.site_status(site)
+        limits = policy.quality_limits
         settings = load_settings(store, policy)
         image = standardize(decode(data), self.model_info["stored_size"])
         look, better = self.toolbox.look(image), {}
 
         def enhanced_look() -> Look:
             better["image"] = enhance(image, self.toolbox.typical)
-            return self.toolbox.look(better["image"])
+            better["look"] = self.toolbox.look(better["image"])
+            return better["look"]
 
         tools = tuple(t for t in ALL_TOOLS if t != SECOND_OPINION or self.toolbox.peer)
         case = examine(look, enhanced_look, policy, settings, status, tools)
@@ -70,6 +73,7 @@ class GradingService:
         audit_step = self._remember(site, look, policy)
 
         final = better.get("image", image)
+        last = better.get("look", look)
         shown = heatmap(self.toolbox.model, final, self.toolbox.image_size, case.prediction)
         return {
             "prediction": case.prediction,
@@ -79,11 +83,16 @@ class GradingService:
             **signals,
             "decision": case.action,
             "reasons": case.reasons,
+            "quality_issues": SiteQCAgent(limits).issues(last.measurements) if limits else [],
+            # The back of the eye is always more red than blue, so this catches many wrong photos.
+            "wrong_colours": bool(look.measurements["red"] <= look.measurements["blue"]),
+            "unfamiliar": bool(last.novelty > policy.novelty_limit),
             "priority": case_priority(case),
             "tools_used": case.tools_used,
             "steps": [*case.trace(), audit_step],
             "policy_version": policy.version,
             "site": site,
+            "site_status_before": status,
             "site_status": self.orchestrator.site_status(site),
             "images": {
                 "original": _jpeg(image),

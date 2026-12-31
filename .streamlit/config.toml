@@ -1,2 +1,17 @@
 [browser]
 gatherUsageStats = false
+
+[server]
+# Without this, the first start waits for an email address in the black window.
+showEmailPrompt = false
+maxUploadSize = 50
+
+[client]
+toolbarMode = "viewer"
+
+[theme]
+base = "light"
+primaryColor = "#0f6e6e"
+backgroundColor = "#ffffff"
+secondaryBackgroundColor = "#f2f7f6"
+textColor = "#1c2b2b"

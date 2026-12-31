@@ -84,7 +84,7 @@ class Config:
 def load_config(profile: str | None = None) -> Config:
     """Read a profile. FRR_PROFILE, FRR_DATA_DIR, FRR_RAW_DIR and FRR_OUTPUT_DIR override."""
     profile = profile or os.environ.get("FRR_PROFILE", "quick")
-    values = yaml.safe_load((REPO_ROOT / "configs" / f"{profile}.yaml").read_text()) or {}
+    values = yaml.safe_load((REPO_ROOT / "configs" / f"{profile}.yaml").read_text("utf-8")) or {}
     unknown = set(values) - {f.name for f in fields(Config)}
     if unknown:
         raise ValueError(f"Unknown settings in configs/{profile}.yaml: {sorted(unknown)}")

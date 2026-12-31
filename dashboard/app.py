@@ -12,6 +12,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common.config import CLASS_NAMES, DISCLAIMER, load_config  # noqa: E402
 from dashboard.backend import make_backend  # noqa: E402
+from dashboard.home import home_page  # noqa: E402
 
 SITES = ["A", "B", "C", "D"]
 NAMES = {"fedavg": "FedAvg", "fedprox": "FedProx", "baseline": "Central baseline"}
@@ -24,7 +25,6 @@ SEVERITY = {
     "insufficient_data": "ℹ️ Too few images",
 }
 
-st.set_page_config(page_title="Federated Retinal Reliability", page_icon="👁️", layout="wide")
 
 
 @st.cache_resource(show_spinner="Loading the model")
@@ -95,10 +95,19 @@ def show_result(result: dict) -> None:
             column.image(base64.b64decode(result["images"][name]), caption=caption, width="stretch")
 
 
+def home() -> None:
+    chosen = {}
+    for path in sorted((load_config().output_dir / "sample_images").glob("site_*.jpg")):
+        grade = path.stem.split("true_grade_")[-1]
+        if grade.isdigit():  # the changed camera copies end in other words
+            chosen.setdefault(int(grade), path)
+    samples = [(chosen[grade], grade) for grade in (0, 2, 4, 3, 1) if grade in chosen][:3]
+    home_page(backend, samples, "For research and learning only. This is not a diagnosis.")
+
+
 def examine_page() -> None:
-    st.header("Examine a picture")
-    st.write("Put in a retinal photo. The agents check it, grade it, look again if they are "
-             "unsure, and give you the output.")
+    st.header("Examine several pictures")
+    st.write("Choose the hospital site and one or more photos, and see every step in detail.")
     samples = sample_pictures()
     left, right = st.columns([3, 1])
     source = left.radio("Picture from", ["My files", "Samples"], horizontal=True) if samples else (
@@ -349,20 +358,32 @@ def monitoring_page() -> None:
     )
 
 
+# The first page is narrow and calm. The others need room for tables, and open the menu.
+st.set_page_config(page_title="Eye photo check", page_icon=":material/visibility:",
+                   layout="centered", initial_sidebar_state="collapsed")
+
 try:
     backend()
 except FileNotFoundError as error:
     st.error(f"The AI is not trained yet, so it cannot examine pictures. {error}")
     st.stop()
 
-st.sidebar.title("Federated Retinal Reliability")
-st.sidebar.warning(DISCLAIMER)
-st.navigation(
-    [
-        st.Page(examine_page, title="Examine a picture", icon="👁️", default=True),
-        st.Page(referral_page, title="Clinician queue", icon="🩺"),
-        st.Page(policy_page, title="Policies", icon="🎯"),
-        st.Page(training_page, title="Training and results", icon="🏥"),
-        st.Page(monitoring_page, title="Audit monitoring", icon="📈"),
-    ]
-).run()
+first = st.Page(home, title="Eye photo check", icon=":material/visibility:", default=True)
+page = st.navigation(
+    {
+        "": [first],
+        "For specialists": [
+            st.Page(examine_page, title="Several pictures", icon=":material/photo_library:"),
+            st.Page(referral_page, title="Clinician queue", icon=":material/stethoscope:"),
+        ],
+        "About the project": [
+            st.Page(training_page, title="Training and results", icon=":material/bar_chart:"),
+            st.Page(monitoring_page, title="Monitoring", icon=":material/monitoring:"),
+            st.Page(policy_page, title="Policies", icon=":material/rule:"),
+        ],
+    }
+)
+if page != first:
+    st.set_page_config(layout="wide")
+    st.sidebar.caption(DISCLAIMER)
+page.run()
