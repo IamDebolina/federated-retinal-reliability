@@ -470,7 +470,8 @@ def _ablation_text(metrics, counts, common: str) -> list[str]:
         "**Caption.** The full agentic workflow, the workflow with one component removed, and a "
         "single pass with all checks, in which a poor picture is enhanced but still referred. "
         "Left: what happens to every image, with the referral rate. Right: error rate "
-        "among accepted predictions, with wrong and accepted counts; the dotted line marks the full workflow. Limits were not chosen again "
+        "among accepted predictions, with wrong and accepted counts; the dotted line marks the "
+        "full workflow. Limits were not chosen again "
         f"after removing a component. (a) Internal test (n = {counts['internal_test']:,}). "
         f"(b) Site B test images after a simulated camera change (n = {counts['camera_change']:,}),"
         f" with monitoring switched off. (c) Held-out Site D (n = {counts['site_D']:,}). {common}",
@@ -487,7 +488,7 @@ def _ablation_text(metrics, counts, common: str) -> list[str]:
 def _after_hold(facts: dict) -> str:
     if facts["stream"]["recalibrated_policy"]:
         return "later a recalibrated policy, approved by a simulated reviewer, applies"
-    if facts["investigation"].get("action") == "NO_ACTION":
+    if facts.get("investigation", {}).get("action") == "NO_ACTION":
         return (
             "it stays there, because the simulated reviewer never lifts a hold, although the "
             "investigation found that a person may lift it. Coverage after the change is "
