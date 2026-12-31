@@ -444,7 +444,9 @@ def _other_ablation_text(found, target: str) -> list[str]:
         "", f"## Figure 2. Contribution of each agentic component ({limit:.0%} error limit)", "",
         f"**Caption.** {reason} This figure therefore uses {limit:.0%}, the strictest other limit "
         "at which validation switched re-examination on. It is a secondary result: the other "
-        "limits were added after a first quick run. Left: what happens to every image, with the "
+        "limits were added after a first quick run. The rule that picks this limit looks only at "
+        "validation settings, but it was written after the test tables of the first full run had "
+        "been seen, and those tables showed a difference only at 30%. Left: what happens to every image, with the "
         "referral rate. Right: error rate among accepted predictions, with wrong and accepted "
         "counts. In the single-pass baseline a poor picture is enhanced but still referred. Bars "
         "are 95% Wilson intervals, which treat images as independent. The camera change was not "

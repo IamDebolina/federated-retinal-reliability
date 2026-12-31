@@ -183,6 +183,7 @@ def test_a_loop_that_is_off_is_not_shown_as_an_ablation(tmp_path):
     assert "(25% error limit)" in text and "Single-pass baseline: -5 accepted" in text
     assert "did not switch re-examination on" in text and "nan" not in text
     assert "never lifts a hold" in text
+    assert "written after the test tables of the first full run had been seen" in text
     (tmp_path / "data" / "limits.json").write_text(json.dumps({"limits": rows[:2]}))
     draw(tmp_path)
     assert "Figure 2: not drawn" in (tmp_path / "captions.md").read_text()
