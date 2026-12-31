@@ -5,8 +5,16 @@ import json
 import numpy as np
 import pandas as pd
 import pytest
+import torch
 
-from research_figures.collect import compare_with_saved
+from agents.case_agent import default_settings, examine_all
+from agents.tools import Toolbox
+from models.efficientnet import build_model
+from models.inference import run_images
+from preprocessing.site_data import SiteData
+from reliability.policy import Policy
+from reliability.uncertainty import NoveltyDetector
+from research_figures.collect import compare_with_saved, look_once
 from research_figures.draw import (
     ABLATION,
     APPROACHES,
@@ -188,3 +196,24 @@ def test_a_loop_that_is_off_is_not_shown_as_an_ablation(tmp_path):
     draw(tmp_path)
     assert "Figure 2: not drawn" in (tmp_path / "captions.md").read_text()
     assert not list(tmp_path.glob("figure2_*")) and list(tmp_path.glob("figure3_*"))
+
+
+def test_skipping_unused_tools_changes_nothing():
+    torch.manual_seed(0)
+    model, rng = build_model(pretrained=False).eval(), np.random.default_rng(0)
+    images = rng.integers(20, 255, (10, 64, 64, 3), dtype=np.uint8)
+    images[:4] = images[:4] // 12  # too dark, so these get enhanced
+    features = run_images(model, images, 64, 2).features
+    toolbox = Toolbox(
+        model, model, NoveltyDetector.fit(features, 2),
+        {"red": 130.0, "green": 130.0, "blue": 130.0, "sharpness": 1.0}, 64, 2,
+    )
+    policy = Policy(1.0, 0.2, 9.0, 1e9, 0.15, True, 0.0, version=1, quality_limits={
+        "brightness": [60.0, 1e12], "contrast": [0.0, 1e12], "sharpness": [0.0, 1e12]})
+    data = SiteData(images, pd.DataFrame({"row": range(10)}))
+    decisions = []
+    for before, after in (toolbox.look_at_all(data), look_once(data, toolbox, [policy])):
+        cases = examine_all(before, after, policy, default_settings(policy))
+        decisions.append([(case.action, case.prediction, case.tools_used) for case in cases])
+    assert decisions[0] == decisions[1]
+    assert sum(bool(tools) for _, _, tools in decisions[0]) == 4

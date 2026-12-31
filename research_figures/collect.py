@@ -19,18 +19,20 @@ from agents.case_agent import (
     ENHANCE,
     SECOND_OPINION,
     VIEWS,
+    _picture_problems,
     default_settings,
     examine_all,
     load_settings,
 )
-from agents.tools import Toolbox
+from agents.tools import Look, Toolbox, enhance
 from common.config import HELD_OUT_SITE, SHIFTED_SITE, TRAIN_SITES, Config, load_config
 from common.io import load_json, save_json
 from experiments.ablation import ARMS, REPEATS, _one_stream, _scored
 from models.efficientnet import load_model
-from models.inference import run_site
+from models.inference import run_images, run_site
 from monitoring.simulate_shift import shift_site
 from preprocessing import dataset_split
+from preprocessing.image_quality import measure
 from preprocessing.site_data import SiteData, load_site
 from reliability.calibration import softmax
 from reliability.orchestrator import ACCEPT, HOLD, NORMAL, WATCH
@@ -54,15 +56,46 @@ def restore_images(config: Config) -> None:
     if (config.data_dir / "summary.json").exists():
         return
     archive = config.output_dir / "prepared_images.tar"
+    print("Copying the prepared images from the saved run. This takes several minutes", flush=True)
     if not archive.exists() or not dataset_split.unpack(config, archive):
         raise SystemExit(f"No usable prepared images at {archive}. Run notebooks/run_all.ipynb.")
 
 
-def image_rows(name: str, sources: list[SiteData], toolbox: Toolbox, policy, settings):
+def look_once(data: SiteData, toolbox: Toolbox, policies: list) -> tuple[list, list]:
+    """The same as toolbox.look_at_all, without what the agent never asks for.
+
+    Only for policies whose loop is off: then the 8 views and the second model are never used, and
+    a picture is enhanced only when it has a problem. That is about 20 times less work, so it
+    also runs without a GPU. An unexpected request for a skipped part would fail, not mislead.
+    """
+    def examine(images: np.ndarray) -> list[Look]:
+        seen = run_images(toolbox.model, images, toolbox.image_size, toolbox.samples)
+        novelty = toolbox.detector.score(seen.features)
+        return [Look(seen.logits[i], float(seen.disagreement[i]), float(novelty[i]), measure(image))
+                for i, image in enumerate(images)]
+
+    before, after = [], []
+    for start in range(0, len(data), 64):
+        images = data.batch(np.arange(start, min(start + 64, len(data))))
+        looks = examine(images)
+        poor = [i for i, look in enumerate(looks)
+                if any(_picture_problems(look, policy) for policy in policies)]
+        better: list = [None] * len(looks)
+        if poor:
+            again = examine(np.stack([enhance(images[i], toolbox.typical) for i in poor]))
+            for i, look in zip(poor, again):
+                better[i] = look
+        before, after = before + looks, after + better
+        if start % 640 == 0:
+            print(f"  {start + len(images)} of {len(data)}", flush=True)
+    return before, after
+
+
+def image_rows(name: str, sources: list[SiteData], toolbox: Toolbox, policy, settings, look):
     """One row per image and arm."""
     looks, enhanced = [], []
     for data in sources:
-        before, after = toolbox.look_at_all(data)
+        before, after = look(data)
         looks, enhanced = looks + before, enhanced + after
     base = pd.concat([data.table for data in sources], ignore_index=True)
     base = base[["image_id", "patient_id", "site", "grade"]].rename(columns={"grade": "label"})
@@ -202,9 +235,18 @@ def collect(config: Config) -> None:
     if len(np.unique(held_out.labels)) < 2:
         raise SystemExit("Site D has only one grade, so its labels are wrong. Run the notebook.")
 
+    policies = store.all()
+    loop_on = any(load_settings(store, p).loop_threshold is not None for p in policies)
+
+    if loop_on:
+        print("The loop is on, so every tool runs on every image. This is slow without a GPU.")
+
+    def look(data):
+        return toolbox.look_at_all(data) if loop_on else look_once(data, toolbox, policies)
+
     def rows(name, sources):
         print(f"Examining {name}: {sum(map(len, sources))} images", flush=True)
-        return image_rows(name, sources, toolbox, policy, settings)
+        return image_rows(name, sources, toolbox, policy, settings, look)
 
     internal, before, after = rows("internal_test", list(test.values()))
     at = sum(len(test[s]) for s in TRAIN_SITES[: TRAIN_SITES.index(SHIFTED_SITE)])
