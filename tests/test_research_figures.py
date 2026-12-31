@@ -20,6 +20,7 @@ from research_figures.draw import (
     APPROACHES,
     ablation_at_other_limit,
     draw,
+    label_groups,
     other_limits,
 )
 from research_figures.intervals import risk_curve, summarize, summarize_streams, wilson
@@ -217,3 +218,8 @@ def test_skipping_unused_tools_changes_nothing():
         decisions.append([(case.action, case.prediction, case.tools_used) for case in cases])
     assert decisions[0] == decisions[1]
     assert sum(bool(tools) for _, _, tools in decisions[0]) == 4
+
+
+def test_labels_of_close_points_are_joined():
+    points = {(97.4, 25.1): ["30%"], (81.3, 20.0): ["20%"], (96.3, 25.0): ["25%"]}
+    assert label_groups(points) == [(81.3, 20.0, "20%"), (96.3, 25.1, "25%, 30%")]
