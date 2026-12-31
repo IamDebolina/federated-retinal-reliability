@@ -230,6 +230,7 @@ def collect(config: Config) -> None:
     else:
         (folder / "limits.json").unlink(missing_ok=True)
     training = details["details"]
+    monitoring = load_json(config.output_dir / "monitoring" / "summary.json")
     save_json(folder / "provenance.json", {
         "profile": training.get("profile", config.profile), "seed": config.seed,
         "training_runs": 1, "federated_model": final["selected"],
@@ -238,6 +239,7 @@ def collect(config: Config) -> None:
         "loop_settings": {k: v for k, v in asdict(settings).items() if k != "evidence"},
         "stream": final["ablation"]["settings"], "stream_arms": ARMS,
         "stream_resamples": RESAMPLES, "streams_per_resample": STREAMS_EACH,
+        "investigation": monitoring.get("investigation", {}).get("recommendation", {}),
         "site_D_drift": final["site_D_drift"], "shifted_site": SHIFTED_SITE,
         "site_D_grades": np.bincount(held_out.labels, minlength=5).tolist(),
         "policy_sha256": digest, "checks": checks,

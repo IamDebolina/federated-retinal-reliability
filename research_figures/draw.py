@@ -15,7 +15,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.patheffects import withStroke
 
-from research_figures.intervals import risk_curve, summarize, summarize_streams
+from research_figures.intervals import risk_curve, summarize, summarize_streams, wilson
 from research_figures.style import (
     AGENTIC,
     BASE,
@@ -50,6 +50,7 @@ ABLATION = {
     "no_second_opinion": "Without second-model check",
     "single_pass": "Single-pass baseline",
 }
+SAVED_ARMS = {"loop": "full", "no_loop": "single_pass"}  # names in limits.json; others match
 # Figure 3: name, colour, arm in the camera-change streams, arm in the image-level decisions.
 APPROACHES = [
     ("Model only", BASE, "model_only", "base"),
@@ -162,14 +163,47 @@ def figure1(curves: dict, metrics, facts, folder: Path, limits: list[dict] = ())
     save(figure, folder, "figure1_coverage_selective_risk", facts["stand_in"])
 
 
-def figure2(metrics, facts, folder: Path) -> None:
+def loop_is_on(facts: dict) -> bool:
+    """False when the validation search kept "no re-examination". Then every arm is one rule."""
+    return facts["loop_settings"]["loop_threshold"] is not None
+
+
+def ablation_at_other_limit(limits: list[dict]) -> tuple[float, pd.DataFrame] | None:
+    """The ablation at the strictest other limit where validation switched the loop on.
+
+    limits.json holds totals, not images, so the intervals are Wilson intervals.
+    """
+    active = [row for row in limits
+              if not row["main"] and row["loop_settings"]["loop_threshold"] is not None]
+    if not active:
+        return None
+    chosen, rows = min(active, key=lambda row: row["limit"]), []
+    for name, arms in chosen["loop"].items():
+        for arm, result in arms.items():
+            n, kept = result["n"], result["accepted"]
+            errors = round((result["selective_risk"] or 0) * kept)
+            low, high = wilson(errors, kept) if kept else (np.nan, np.nan)
+            rows.append({
+                "set": name, "arm": SAVED_ARMS.get(arm, arm), "metric": "selective_risk", "n": n,
+                "accepted": kept, "errors": errors, "value": errors / kept if kept else np.nan,
+                "low": low, "high": high,
+            })
+    return chosen["limit"], pd.DataFrame(rows)
+
+
+def figure2(metrics, facts, folder: Path, limit: float | None = None) -> None:
     """The full workflow with one component removed at a time."""
-    figure, axes = new_figure(3, 2, 6.3, "Contribution of each agentic component", sharey=True,
+    sets = [name for name in SETS if name in set(metrics["set"])]
+    title = "Contribution of each agentic component"
+    if limit is not None:
+        title += f" ({limit:.0%} error limit)"
+    figure, axes = new_figure(len(sets), 2, 0.6 + 1.9 * len(sets), title, sharey=True,
                               gridspec_kw={"width_ratios": [1.25, 1]})
     risks = metrics[(metrics["metric"] == "selective_risk") & metrics["arm"].isin(ABLATION)]
     top = round_top(highest(risks))
     y = np.arange(len(ABLATION))
-    for row, name in enumerate(SETS):
+    last = len(sets) - 1
+    for row, name in enumerate(sets):
         left, right = axes[row]
         for place, arm in zip(y, ABLATION):
             risk = pick(metrics, set=name, arm=arm, metric="selective_risk")
@@ -203,9 +237,9 @@ def figure2(metrics, facts, folder: Path) -> None:
         right.text(1.02, 1.03, "wrong/accepted", transform=right.transAxes, fontsize=7,
                    color=MUTED)
         left.set_title(f"({'abc'[row]}) {SETS[name]}, n = {full.n:,}")
-        percent_axis(left, "Share of images (%)" if row == 2 else "", 112)
+        percent_axis(left, "Share of images (%)" if row == last else "", 112)
         left.set_xticks(range(0, 101, 20))
-        percent_axis(right, RISK if row == 2 else "", top)
+        percent_axis(right, RISK if row == last else "", top)
     handles = [
         Patch(color=CORRECT, label="Accepted, correct grade"),
         Patch(color=WRONG, label="Accepted, wrong grade"),
@@ -337,7 +371,7 @@ def _limits_text(limits: list[dict]) -> list[str]:
 
 
 def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -> str:
-    stream, target = facts["stream"], f"{facts['target_risk']:.0%}"
+    target = f"{facts['target_risk']:.0%}"
     counts = metrics.drop_duplicates("set").set_index("set")["n"]
     common = (
         "Bars and bands are 95% intervals from resampling patients. They describe the test images "
@@ -374,18 +408,69 @@ def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -
         lines.append("  - Full workflow compared with confidence-based abstention: "
                      f"{compare(metrics, set=name, arm='confidence')}.")
     lines += _limits_text(limits)
+    if not loop_is_on(facts):
+        lines.append(
+            f"- At the {target} limit the validation search did not switch re-examination on. The "
+            "full workflow is then the confidence limit plus the safety checks, so this figure "
+            "does not show what the tools can do."
+        )
+    outside = pick(metrics, set="site_D", arm="full", metric="selective_risk")
+    if outside.low > facts["target_risk"]:
+        lines.append(f"- On Site D the error among accepted images is above the {target} limit, "
+                     "so a limit set on Sites A, B and C does not carry over to Site D.")
     if not complete:
         lines += ["", "## Figures 2 and 3: not drawn", "",
                   "The full agentic workflow accepted no internal test image, so its error rate is "
                   "undefined and its components cannot be compared. This is missing data, not an "
                   "error rate of 0%."]
         return "\n".join(lines) + "\n"
-    lines += [
+    lines += (
+        _ablation_text(metrics, counts, common) if loop_is_on(facts)
+        else _other_ablation_text(ablation_at_other_limit(limits), target)
+    )
+    lines += _shift_text(metrics, streams, facts, counts)
+    return "\n".join(lines) + "\n"
+
+
+def _other_ablation_text(found, target: str) -> list[str]:
+    reason = (
+        f"At the main {target} limit, the validation search did not switch re-examination on, so "
+        "all five versions apply the same rule and a comparison would say nothing about the tools."
+    )
+    if found is None:
+        return ["", "## Figure 2: not drawn", "", f"{reason} No other limit switched it on either."]
+    limit, table = found
+    lines = [
+        "", f"## Figure 2. Contribution of each agentic component ({limit:.0%} error limit)", "",
+        f"**Caption.** {reason} This figure therefore uses {limit:.0%}, the strictest other limit "
+        "at which validation switched re-examination on. It is a secondary result: the other "
+        "limits were added after a first quick run. Left: what happens to every image, with the "
+        "referral rate. Right: error rate among accepted predictions, with wrong and accepted "
+        "counts. In the single-pass baseline a poor picture is enhanced but still referred. Bars "
+        "are 95% Wilson intervals, which treat images as independent. The camera change was not "
+        "tested with components removed at this limit.", "", "**Interpretation.**",
+    ]
+    for name in table["set"].unique():
+        full = pick(table, set=name, arm="full")
+        lines.append(f"- {SETS[name]}: the full workflow accepted {full.accepted:,} of "
+                     f"{full.n:,} images, {full.errors:,} of them wrong.")
+        for arm, label in ABLATION.items():
+            row = pick(table, set=name, arm=arm)
+            if arm != "full":
+                lines.append(
+                    f"  - {label}: {row.accepted - full.accepted:+,} accepted and "
+                    f"{row.errors - full.errors:+,} wrong compared with the full workflow."
+                )
+    return lines
+
+
+def _ablation_text(metrics, counts, common: str) -> list[str]:
+    lines = [
         "", "## Figure 2. Contribution of each agentic component", "",
         "**Caption.** The full agentic workflow, the workflow with one component removed, and a "
-        "single pass with all checks but no re-examination. Left: what happens to every image, "
-        "with the referral rate. Right: error rate among accepted predictions, with wrong and "
-        "accepted counts; the dotted line marks the full workflow. Limits were not chosen again "
+        "single pass with all checks, in which a poor picture is enhanced but still referred. "
+        "Left: what happens to every image, with the referral rate. Right: error rate "
+        "among accepted predictions, with wrong and accepted counts; the dotted line marks the full workflow. Limits were not chosen again "
         f"after removing a component. (a) Internal test (n = {counts['internal_test']:,}). "
         f"(b) Site B test images after a simulated camera change (n = {counts['camera_change']:,}),"
         f" with monitoring switched off. (c) Held-out Site D (n = {counts['site_D']:,}). {common}",
@@ -396,19 +481,30 @@ def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -
         lines.append(f"- {title}:")
         lines += [f"  - {label}: {compare(metrics, set=name, arm=arm)}."
                   for arm, label in ABLATION.items() if arm != "full"]
-    drift = facts["site_D_drift"]
-    policy = (
-        "a recalibrated policy, approved by a simulated reviewer, applies"
-        if stream["recalibrated_policy"] else "the site stays on hold, because no recalibrated "
-        "policy passed validation"
-    )
-    lines += [
+    return lines
+
+
+def _after_hold(facts: dict) -> str:
+    if facts["stream"]["recalibrated_policy"]:
+        return "later a recalibrated policy, approved by a simulated reviewer, applies"
+    if facts["investigation"].get("action") == "NO_ACTION":
+        return (
+            "it stays there, because the simulated reviewer never lifts a hold, although the "
+            "investigation found that a person may lift it. Coverage after the change is "
+            "therefore lower than it could be in use"
+        )
+    return "it stays there, because no recalibrated policy passed validation"
+
+
+def _shift_text(metrics, streams, facts, counts) -> list[str]:
+    drift, stream = facts["site_D_drift"], facts["stream"]
+    lines = [
         "", "## Figure 3. Reliability under distribution shift", "",
         "**Caption.** Coverage and error rate among accepted predictions for four approaches. "
         f"(a) Site {stream['site']} test images (n = {stream['images_available']}) in simulated "
         f"streams of {stream['batches']} batches of {stream['batch_size']}. A simulated camera "
         f"change starts at batch {stream['change_at_batch']}. After a critical alert the site is "
-        f"put on hold; later {policy}. Values average {stream['repeats']} streams; intervals "
+        f"put on hold; {_after_hold(facts)}. Values average {stream['repeats']} streams; intervals "
         f"replay the streams on {facts['stream_resamples']} patient resamples. (b) Held-out Site D "
         f"(n = {counts['site_D']:,}), evaluated once per image with limits fixed on Sites A, B and "
         "C. The monitoring-enabled approach was not evaluated there. In (b) the full workflow runs "
@@ -424,6 +520,9 @@ def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -
                            ("orchestrator", "monitoring without re-examination")):
             lines.append(f"  - Full workflow compared with {label}: "
                          f"{compare(streams, phase=phase, arm=arm)}.")
+    if not loop_is_on(facts):
+        lines.append("- Re-examination was not switched on, so any difference between the full "
+                     "workflow and monitoring alone comes from extra caution, not from the tools.")
     lines += [
         f"- Site D, first look: drift was rated \"{drift['severity']}\" "
         f"({drift['drifted_share']:.0%} of the measurements moved)."
@@ -441,7 +540,7 @@ def captions(metrics, streams, facts, complete: bool, limits: list[dict] = ()) -
         "- APTOS gives no patient ids, so Site D intervals treat every image as a separate patient "
         "and may be slightly too narrow.",
     ]
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def draw(folder: Path) -> None:
@@ -464,7 +563,16 @@ def draw(folder: Path) -> None:
     figure1(curves, metrics, facts, folder, limits)
     complete = bool(pick(metrics, set="internal_test", arm="full", metric="coverage").accepted)
     if complete:
-        figure2(metrics, facts, folder)
+        other = None if loop_is_on(facts) else ablation_at_other_limit(limits)
+        if loop_is_on(facts):
+            figure2(metrics, facts, folder)
+        elif other:
+            print(f"Figure 2 uses the {other[0]:.0%} limit: the loop is off at the main limit.")
+            figure2(other[1], facts, folder, other[0])
+        else:
+            print("Figure 2 is not drawn: re-examination is off at every limit.")
+            for old in folder.glob("figure2_*"):
+                old.unlink()
         figure3(metrics, streams, facts, folder)
     else:
         print("Figures 2 and 3 are not drawn: the agentic workflow accepted no image, so there is "

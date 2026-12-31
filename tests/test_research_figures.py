@@ -7,7 +7,13 @@ import pandas as pd
 import pytest
 
 from research_figures.collect import compare_with_saved
-from research_figures.draw import ABLATION, APPROACHES, draw, other_limits
+from research_figures.draw import (
+    ABLATION,
+    APPROACHES,
+    ablation_at_other_limit,
+    draw,
+    other_limits,
+)
 from research_figures.intervals import risk_curve, summarize, summarize_streams, wilson
 
 
@@ -41,7 +47,7 @@ def streams() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def write_run(folder, accept=True, target_met=True):
+def write_run(folder, accept=True, target_met=True, loop=0.6):
     data = folder / "data"
     data.mkdir(parents=True, exist_ok=True)
     decisions(accept).to_csv(data / "decisions.csv", index=False)
@@ -49,7 +55,8 @@ def write_run(folder, accept=True, target_met=True):
     facts = {
         "profile": "smoke", "seed": 1, "target_risk": 0.15, "policy_target_met": target_met,
         "stream": {"site": "B", "images_available": 80, "batches": 12, "batch_size": 60,
-                   "change_at_batch": 5, "repeats": 30, "recalibrated_policy": True},
+                   "change_at_batch": 5, "repeats": 30, "recalibrated_policy": loop is not None},
+        "loop_settings": {"loop_threshold": loop}, "investigation": {"action": "NO_ACTION"},
         "stream_resamples": 40, "site_D_drift": {"severity": "critical", "drifted_share": 0.6},
     }
     (data / "provenance.json").write_text(json.dumps(facts))
@@ -156,3 +163,27 @@ def test_other_limits_are_shown_without_inventing_an_error(tmp_path):
     text = (tmp_path / "captions.md").read_text()
     assert "10% (could not be met on the policy split)" in text
     assert "added after a first quick run" in text and "nan" not in text
+
+
+def test_a_loop_that_is_off_is_not_shown_as_an_ablation(tmp_path):
+    def row(limit, threshold, main=False):
+        result = {"n": 100, "accepted": 90, "coverage": 0.9, "selective_risk": 0.2}
+        arms = {"no_loop": {**result, "accepted": 85, "coverage": 0.85}, "loop": result,
+                "no_enhance": result, "no_views": result, "no_second_opinion": result}
+        return {"limit": limit, "main": main, "loop_met": True,
+                "loop_settings": {"loop_threshold": threshold},
+                "loop": {"internal_test": arms, "site_D": arms}}
+
+    rows = [row(0.15, None, main=True), row(0.20, None), row(0.25, 0.6), row(0.30, 0.6)]
+    assert ablation_at_other_limit(rows)[0] == 0.25  # the strictest one that is on
+    write_run(tmp_path, loop=None)
+    (tmp_path / "data" / "limits.json").write_text(json.dumps({"limits": rows}))
+    draw(tmp_path)
+    text = (tmp_path / "captions.md").read_text()
+    assert "(25% error limit)" in text and "Single-pass baseline: -5 accepted" in text
+    assert "did not switch re-examination on" in text and "nan" not in text
+    assert "never lifts a hold" in text
+    (tmp_path / "data" / "limits.json").write_text(json.dumps({"limits": rows[:2]}))
+    draw(tmp_path)
+    assert "Figure 2: not drawn" in (tmp_path / "captions.md").read_text()
+    assert not list(tmp_path.glob("figure2_*")) and list(tmp_path.glob("figure3_*"))
